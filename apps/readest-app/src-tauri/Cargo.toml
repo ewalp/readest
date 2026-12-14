@@ -90,6 +90,7 @@ tauri-plugin-native-bridge = { path = "./plugins/tauri-plugin-native-bridge" }
 tauri-plugin-native-tts = { path = "./plugins/tauri-plugin-native-tts" }
 tauri-plugin-webview-upgrade = { path = "./plugins/tauri-plugin-webview-upgrade" }
 tauri-plugin-websocket = "2"
+tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-sharekit = "0.3"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-device-info = "1.0.1"

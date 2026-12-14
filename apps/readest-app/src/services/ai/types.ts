@@ -1,6 +1,6 @@
 import type { LanguageModel, EmbeddingModel } from 'ai';
 
-export type AIProviderName = 'ollama' | 'ai-gateway' | 'openrouter';
+export type AIProviderName = 'ollama' | 'ai-gateway' | 'openai' | 'deepseek' | 'openrouter';
 
 export interface AIProvider {
   id: AIProviderName;
@@ -27,8 +27,18 @@ export interface AISettings {
   aiGatewayCustomModel?: string;
   aiGatewayEmbeddingModel?: string;
 
+  openAiBaseUrl?: string;
+  openAiApiKey?: string;
+  openAiModel?: string;
+  openAiEmbeddingModel?: string;
+  openAiCustomParams?: string;
+
+  deepseekBaseUrl?: string;
+  deepseekApiKey?: string;
+  deepseekModel?: string;
+  deepseekEmbeddingModel?: string;
+
   // OpenAI-compatible provider (OpenRouter, Together, Groq, vLLM, ...).
-  // Default base URL is OpenRouter's, but any compatible endpoint works.
   openrouterApiKey?: string;
   openrouterBaseUrl?: string;
   openrouterModel?: string;
@@ -38,20 +48,11 @@ export interface AISettings {
   maxContextChunks: number;
   indexingMode: 'on-demand' | 'background';
 
-  /**
-   * Reedy MVP retrieval (Turso vector + Tantivy FTS + CFI citations).
-   * MVP is desktop-only — the runtime gate in `selectBackend()` enforces
-   * isTauri() regardless of this flag. UI in M1.8 disables the toggle on web.
-   */
+  fontSize?: number;
+  useBookTheme?: boolean;
+
   reedy?: {
     enabled: boolean;
-    /**
-     * 'mvp' (default) keeps the Phase 1B path: lookupPassage tool wired
-     * through @assistant-ui/react's adapter. 'agent' switches the
-     * notebook AI tab to the Phase 4 ReedyAssistant (custom AgentRuntime
-     * + thread UI). Requires `reedy.enabled && isTauri() &&
-     * runtime === 'agent'` to engage.
-     */
     runtime?: 'mvp' | 'agent';
   };
 }
@@ -68,7 +69,7 @@ export interface TextChunk {
 
 export interface ScoredChunk extends TextChunk {
   score: number;
-  searchMethod: 'bm25' | 'vector' | 'hybrid';
+  searchMethod: 'bm25' | 'vector' | 'hybrid' | 'context';
 }
 
 export interface BookIndexMeta {

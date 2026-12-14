@@ -2,7 +2,11 @@ import { useEffect, useRef } from 'react';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { eventDispatcher } from '@/utils/event';
-import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from '@/services/constants';
+import {
+  MAX_ZOOM_LEVEL,
+  MIN_ZOOM_LEVEL,
+  DOUBLE_CLICK_INTERVAL_THRESHOLD_MS,
+} from '@/services/constants';
 import { createWheelGestureDetector } from '@/app/reader/utils/wheelGesture';
 import {
   beginLayeredTurnTouch,
@@ -90,8 +94,45 @@ export const useMouseEvent = (
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookKey, hoveredBookKey]);
 
+  const lastDirectClickTimeRef = useRef(0);
+  const directClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (directClickTimerRef.current) clearTimeout(directClickTimerRef.current);
+    };
+  }, []);
+
+  const handleDirectClick = (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => {
+    const now = Date.now();
+    if (now - lastDirectClickTimeRef.current < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
+      lastDirectClickTimeRef.current = now;
+      if (directClickTimerRef.current) {
+        clearTimeout(directClickTimerRef.current);
+        directClickTimerRef.current = null;
+      }
+      handlePageFlipRef.current({ ...e, type: 'dblclick' } as React.MouseEvent<
+        HTMLDivElement,
+        MouseEvent
+      >);
+      return;
+    }
+    lastDirectClickTimeRef.current = now;
+    const { clientX, clientY } = e;
+    if (directClickTimerRef.current) clearTimeout(directClickTimerRef.current);
+    directClickTimerRef.current = setTimeout(() => {
+      directClickTimerRef.current = null;
+      if (Date.now() - lastDirectClickTimeRef.current >= DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
+        handlePageFlipRef.current({
+          type: 'click',
+          clientX,
+          clientY,
+        } as React.MouseEvent<HTMLDivElement, MouseEvent>);
+      }
+    }, DOUBLE_CLICK_INTERVAL_THRESHOLD_MS);
+  };
+
   return {
-    onClick: handlePageFlip,
+    onClick: handleDirectClick,
     onWheel: handleMouseEvent,
   };
 };

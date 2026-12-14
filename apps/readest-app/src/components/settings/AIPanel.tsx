@@ -16,6 +16,10 @@ import { exportReedyMetricsBundle } from '@/services/reedy/instrumentation';
 import { isTauriAppPlatform } from '@/services/environment';
 import { BoxedList, SettingLabel, SettingsRow, SettingsSwitchRow } from './primitives';
 
+const DEFAULT_OPENAI_BASE_URL = 'http://newapi.prd.intenal:6363/v1';
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+const DEFAULT_FONT_SIZE = 14;
+
 type ConnectionStatus = 'idle' | 'testing' | 'success' | 'error';
 type CustomModelStatus = 'idle' | 'validating' | 'valid' | 'invalid';
 
@@ -87,7 +91,30 @@ const AIPanel: React.FC = () => {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [gatewayKey, setGatewayKey] = useState(aiSettings.aiGatewayApiKey ?? '');
 
-  // ---- OpenRouter (OpenAI-compatible) state ----
+  const [fontSize, setFontSize] = useState(aiSettings.fontSize ?? DEFAULT_FONT_SIZE);
+  const [useBookTheme, setUseBookTheme] = useState(aiSettings.useBookTheme ?? true);
+  const [spoilerProtection, setSpoilerProtection] = useState(aiSettings.spoilerProtection ?? true);
+
+  const [openAiBaseUrl, setOpenAiBaseUrl] = useState(
+    aiSettings.openAiBaseUrl || DEFAULT_OPENAI_BASE_URL,
+  );
+  const [openAiApiKey, setOpenAiApiKey] = useState(aiSettings.openAiApiKey || '');
+  const [openAiModel, setOpenAiModel] = useState(aiSettings.openAiModel || DEFAULT_OPENAI_MODEL);
+  const [openAiEmbeddingModel, setOpenAiEmbeddingModel] = useState(
+    aiSettings.openAiEmbeddingModel || '',
+  );
+  const [openAiCustomParams, setOpenAiCustomParams] = useState(aiSettings.openAiCustomParams || '');
+  const [openAiCustomParamsError, setOpenAiCustomParamsError] = useState('');
+
+  const [deepseekBaseUrl, setDeepseekBaseUrl] = useState(
+    aiSettings.deepseekBaseUrl || 'https://api.deepseek.com',
+  );
+  const [deepseekApiKey, setDeepseekApiKey] = useState(aiSettings.deepseekApiKey || '');
+  const [deepseekModel, setDeepseekModel] = useState(aiSettings.deepseekModel || 'deepseek-v4-pro');
+  const [deepseekEmbeddingModel, setDeepseekEmbeddingModel] = useState(
+    aiSettings.deepseekEmbeddingModel || 'deepseek-v4-flash',
+  );
+
   const [openrouterKey, setOpenrouterKey] = useState(aiSettings.openrouterApiKey ?? '');
   const [openrouterUrl, setOpenrouterUrl] = useState(
     aiSettings.openrouterBaseUrl ?? DEFAULT_AI_SETTINGS.openrouterBaseUrl ?? '',
@@ -99,6 +126,22 @@ const AIPanel: React.FC = () => {
   const [openrouterModels, setOpenrouterModels] = useState<OpenRouterModelInfo[]>([]);
   const [openrouterFetchingModels, setOpenrouterFetchingModels] = useState(false);
   const [openrouterModelsError, setOpenrouterModelsError] = useState('');
+
+  const handleOpenAiCustomParamsChange = (value: string) => {
+    setOpenAiCustomParams(value);
+    if (!value.trim()) {
+      setOpenAiCustomParamsError('');
+      saveAiSetting('openAiCustomParams', '');
+      return;
+    }
+    try {
+      JSON.parse(value);
+      setOpenAiCustomParamsError('');
+      saveAiSetting('openAiCustomParams', value);
+    } catch {
+      setOpenAiCustomParamsError(_('Invalid JSON format'));
+    }
+  };
 
   const savedCustomModel = aiSettings.aiGatewayCustomModel ?? '';
   const savedModel = aiSettings.aiGatewayModel ?? DEFAULT_AI_SETTINGS.aiGatewayModel ?? '';
@@ -255,6 +298,76 @@ const AIPanel: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gatewayKey]);
 
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (fontSize !== aiSettings.fontSize) {
+      saveAiSetting('fontSize', fontSize);
+    }
+  }, [fontSize]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (useBookTheme !== aiSettings.useBookTheme) {
+      saveAiSetting('useBookTheme', useBookTheme);
+    }
+  }, [useBookTheme]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (openAiBaseUrl !== aiSettings.openAiBaseUrl) {
+      saveAiSetting('openAiBaseUrl', openAiBaseUrl);
+    }
+  }, [openAiBaseUrl]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (openAiApiKey !== aiSettings.openAiApiKey) {
+      saveAiSetting('openAiApiKey', openAiApiKey);
+    }
+  }, [openAiApiKey]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (openAiModel !== aiSettings.openAiModel) {
+      saveAiSetting('openAiModel', openAiModel);
+    }
+  }, [openAiModel]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (openAiEmbeddingModel !== aiSettings.openAiEmbeddingModel) {
+      saveAiSetting('openAiEmbeddingModel', openAiEmbeddingModel);
+    }
+  }, [openAiEmbeddingModel]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (deepseekBaseUrl !== aiSettings.deepseekBaseUrl) {
+      saveAiSetting('deepseekBaseUrl', deepseekBaseUrl);
+    }
+  }, [deepseekBaseUrl]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (deepseekApiKey !== aiSettings.deepseekApiKey) {
+      saveAiSetting('deepseekApiKey', deepseekApiKey);
+    }
+  }, [deepseekApiKey]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (deepseekModel !== aiSettings.deepseekModel) {
+      saveAiSetting('deepseekModel', deepseekModel);
+    }
+  }, [deepseekModel]);
+
+  useEffect(() => {
+    if (!isMounted.current) return;
+    if (deepseekEmbeddingModel !== aiSettings.deepseekEmbeddingModel) {
+      saveAiSetting('deepseekEmbeddingModel', deepseekEmbeddingModel);
+    }
+  }, [deepseekEmbeddingModel]);
+
   // ---- OpenRouter save effects ----
   useEffect(() => {
     if (!isMounted.current) return;
@@ -378,11 +491,21 @@ const AIPanel: React.FC = () => {
         ollamaEmbeddingModel,
         aiGatewayApiKey: gatewayKey,
         aiGatewayModel: effectiveModel,
+        openAiBaseUrl,
+        openAiApiKey,
+        openAiModel,
+        openAiEmbeddingModel,
+        openAiCustomParams,
+        deepseekBaseUrl,
+        deepseekApiKey,
+        deepseekModel,
+        deepseekEmbeddingModel,
         openrouterApiKey: openrouterKey,
         openrouterBaseUrl: openrouterUrl,
         openrouterModel,
         openrouterEmbeddingModel,
       };
+
       const aiProvider = getAIProvider(testSettings);
       const isHealthy = await aiProvider.healthCheck();
       if (isHealthy) {
@@ -392,7 +515,11 @@ const AIPanel: React.FC = () => {
         setErrorMessage(
           provider === 'ollama'
             ? _("Couldn't connect to Ollama. Is it running?")
-            : _('Invalid API key or connection failed'),
+            : provider === 'openai'
+              ? _('Connection failed. Check URL and Key.')
+              : provider === 'deepseek'
+                ? _('DeepSeek connection failed. Check URL and Key.')
+                : _('Invalid API key or connection failed'),
         );
       }
     } catch (error) {
@@ -412,6 +539,61 @@ const AIPanel: React.FC = () => {
           onChange={() => setEnabled(!enabled)}
         />
       </BoxedList>
+
+      <div className={clsx('w-full', disabledSection)}>
+        <h2 className='mb-2 font-medium'>{_('Appearance')}</h2>
+        <div className='card border-base-200 bg-base-100 border shadow'>
+          <div className='divide-base-200 divide-y'>
+            <div className='config-item'>
+              <div className='flex flex-col'>
+                <span>{_('Font Size')}</span>
+                <span className='text-base-content/60 text-xs'>{fontSize}px</span>
+              </div>
+              <input
+                type='range'
+                min='12'
+                max='24'
+                step='1'
+                value={fontSize}
+                onChange={(e) => setFontSize(parseInt(e.target.value))}
+                className='range range-xs range-primary w-32'
+              />
+            </div>
+            <div className='config-item'>
+              <div className='flex flex-col'>
+                <span>{_('Match Book Theme')}</span>
+                <span className='text-base-content/60 text-xs'>
+                  {_('Sync background with book')}
+                </span>
+              </div>
+              <input
+                type='checkbox'
+                className='toggle'
+                checked={useBookTheme}
+                onChange={() => setUseBookTheme(!useBookTheme)}
+              />
+            </div>
+            <div className='config-item'>
+              <div className='flex flex-col'>
+                <span>{_('Spoiler Protection')}</span>
+                <span className='text-base-content/60 text-xs'>
+                  {_('Restrict AI knowledge retrieval to pages read so far')}
+                </span>
+              </div>
+              <input
+                type='checkbox'
+                className='toggle'
+                checked={spoilerProtection}
+                onChange={() => {
+                  const next = !spoilerProtection;
+                  setSpoilerProtection(next);
+                  saveAiSetting('spoilerProtection', next);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
 
       <BoxedList title={_('Provider')} className={disabledSection}>
         <SettingsRow label={_('Ollama (Local)')} asLabel>
@@ -435,6 +617,26 @@ const AIPanel: React.FC = () => {
           />
         </SettingsRow>
         <SettingsRow label={_('OpenAI Compatible')} asLabel>
+          <input
+            type='radio'
+            name='ai-provider'
+            className='radio'
+            checked={provider === 'openai'}
+            onChange={() => setProvider('openai')}
+            disabled={!enabled}
+          />
+        </SettingsRow>
+        <SettingsRow label={_('DeepSeek')} asLabel>
+          <input
+            type='radio'
+            name='ai-provider'
+            className='radio'
+            checked={provider === 'deepseek'}
+            onChange={() => setProvider('deepseek')}
+            disabled={!enabled}
+          />
+        </SettingsRow>
+        <SettingsRow label={_('OpenRouter')} asLabel>
           <input
             type='radio'
             name='ai-provider'
@@ -601,6 +803,143 @@ const AIPanel: React.FC = () => {
               )}
             </div>
           )}
+        </BoxedList>
+      )}
+
+      {provider === 'openai' && (
+        <BoxedList title={_('OpenAI Compatible Configuration')} className={disabledSection}>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Base URL')}</SettingLabel>
+            <input
+              type='text'
+              className='input input-bordered input-sm w-full'
+              value={openAiBaseUrl}
+              onChange={(e) => setOpenAiBaseUrl(e.target.value)}
+              placeholder={DEFAULT_OPENAI_BASE_URL}
+              disabled={!enabled}
+            />
+            <div className='text-base-content/60 text-xs'>
+              {_('Example: http://newapi.prd.intenal:6363/v1')}
+            </div>
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('API Key')}</SettingLabel>
+            <input
+              type='password'
+              className='input input-bordered input-sm w-full'
+              value={openAiApiKey}
+              onChange={(e) => setOpenAiApiKey(e.target.value)}
+              placeholder='sk-...'
+              disabled={!enabled}
+            />
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Model')}</SettingLabel>
+            <input
+              type='text'
+              className='input input-bordered input-sm w-full'
+              value={openAiModel}
+              onChange={(e) => setOpenAiModel(e.target.value)}
+              placeholder={DEFAULT_OPENAI_MODEL}
+              disabled={!enabled}
+            />
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Embedding Model (Optional)')}</SettingLabel>
+            <input
+              type='text'
+              className='input input-bordered input-sm w-full'
+              value={openAiEmbeddingModel}
+              onChange={(e) => setOpenAiEmbeddingModel(e.target.value)}
+              placeholder='text-embedding-3-small'
+              disabled={!enabled}
+            />
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Custom Request Parameters (JSON)')}</SettingLabel>
+            <textarea
+              className={clsx(
+                'textarea textarea-bordered w-full font-mono text-xs',
+                openAiCustomParamsError ? 'textarea-error' : '',
+              )}
+              rows={3}
+              value={openAiCustomParams}
+              onChange={(e) => handleOpenAiCustomParamsChange(e.target.value)}
+              placeholder='{"thinking": {"type": "disabled"}}'
+              disabled={!enabled}
+            />
+            {openAiCustomParamsError ? (
+              <div className='text-error text-xs'>{openAiCustomParamsError}</div>
+            ) : (
+              <div className='text-base-content/60 text-xs'>
+                {_(
+                  'Optional. Custom parameters merged directly into the API request body. Example: {"temperature": 0.7}',
+                )}
+              </div>
+            )}
+          </div>
+        </BoxedList>
+      )}
+
+      {provider === 'deepseek' && (
+        <BoxedList title={_('DeepSeek Configuration')} className={disabledSection}>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Base URL')}</SettingLabel>
+            <input
+              type='text'
+              className='input input-bordered input-sm w-full'
+              value={deepseekBaseUrl}
+              onChange={(e) => setDeepseekBaseUrl(e.target.value)}
+              placeholder='https://api.deepseek.com'
+              disabled={!enabled}
+            />
+            <div className='text-base-content/60 text-xs'>
+              {_(
+                'Note: Keep https://api.deepseek.com or change to a custom DeepSeek-compatible endpoint.',
+              )}
+            </div>
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('API Key')}</SettingLabel>
+            <input
+              type='password'
+              className='input input-bordered input-sm w-full'
+              value={deepseekApiKey}
+              onChange={(e) => setDeepseekApiKey(e.target.value)}
+              placeholder='sk-...'
+              disabled={!enabled}
+            />
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Model')}</SettingLabel>
+            <input
+              type='text'
+              className='input input-bordered input-sm w-full'
+              value={deepseekModel}
+              onChange={(e) => setDeepseekModel(e.target.value)}
+              placeholder='deepseek-v4-pro'
+              disabled={!enabled}
+            />
+            <div className='text-base-content/60 text-xs'>
+              {_(
+                'Note: Dialog will automatically disable thinking mode and lock temperature to 0.0.',
+              )}
+            </div>
+          </div>
+          <div className='flex flex-col gap-2 py-3 pe-4'>
+            <SettingLabel>{_('Embedding Model')}</SettingLabel>
+            <input
+              type='text'
+              className='input input-bordered input-sm w-full'
+              value={deepseekEmbeddingModel}
+              onChange={(e) => setDeepseekEmbeddingModel(e.target.value)}
+              placeholder='deepseek-v4-flash'
+              disabled={!enabled}
+            />
+            <div className='text-base-content/60 text-xs'>
+              {_('Note: Used to generate vector embeddings for book searches and indexing.')}
+            </div>
+          </div>
         </BoxedList>
       )}
 

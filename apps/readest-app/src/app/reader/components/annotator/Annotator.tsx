@@ -351,13 +351,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // long-press hold before the instant quick action fires, so a tap-to-deselect
   // can't re-open the dictionary off a racy lingering selectionchange (iOS).
   const pointerDownTimeRef = useRef(0);
-  // Set while an instant-quick-action dictionary lookup is up, because that
-  // path consumes the selection as it opens (see handleQuickAction). Dismissing
-  // the lookup hands the selection back (#6213).
   const instantLookupDeselectedRef = useRef(false);
-  // Set when a Word Lens gloss tap synthesizes a selection so the
-  // selection-change effect opens the dictionary popup instead of the
-  // annotation toolbar. Cleared as soon as it's consumed.
   const pendingWordLensDictRef = useRef(false);
 
   // The lookup surfaces read the selection they were opened on, but it can be
@@ -1463,11 +1457,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // creates the record when none exists at the CFI yet).
     setHighlightOptionsVisible(highlightOptionsAvailable);
     if (selection && selection.text.trim().length > 0) {
-      // Read-and-reset the Word Lens dictionary flag up front so it can never
-      // stick to a later selection if an early return below fires (e.g. a gloss
-      // tap whose synthesized range yields an off-frame/zero position).
-      const wantWordLensDict = pendingWordLensDictRef.current;
-      pendingWordLensDictRef.current = false;
       const gridFrame = document.querySelector(`#gridcell-${bookKey}`);
       if (!gridFrame) return;
       // Clamp to the safe region, not the physical cell (the Dynamic Island, a
@@ -1525,6 +1514,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       if (showDictionaryPopup || showDeepLPopup || showProofreadPopup) return;
 
       const { enableAnnotationQuickActions, annotationQuickAction } = viewSettings;
+      const wantWordLensDict = pendingWordLensDictRef.current;
+      pendingWordLensDictRef.current = false;
       if (wantWordLensDict) {
         // Route through handleDictionary so a Word Lens gloss tap honours the
         // dictionary settings (system dictionary vs the in-app popup) — same

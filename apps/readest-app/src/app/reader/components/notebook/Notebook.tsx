@@ -7,7 +7,6 @@ import { useBookDataStore, useBookData, useBookConfig } from '@/store/bookDataSt
 import { useReaderStore } from '@/store/readerStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { NotebookTab, useNotebookStore } from '@/store/notebookStore';
-import { useAIChatStore } from '@/store/aiChatStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useThemeStore } from '@/store/themeStore';
 import { useEnv } from '@/context/EnvContext';
@@ -61,7 +60,6 @@ const Notebook: React.FC = () => {
   const updateBooknotes = useBookDataStore((s) => s.updateBooknotes);
   const saveConfig = useBookDataStore((s) => s.saveConfig);
   const { getViewSettings } = useReaderStore();
-  const { activeConversationId } = useAIChatStore();
 
   useNotebookDocumentCoordinator(sideBarBookKey);
 
@@ -204,6 +202,8 @@ const Notebook: React.FC = () => {
   if (!bookData?.bookDoc) return null;
   const languageDir = getBookDirFromLanguage(bookData.bookDoc.metadata.language);
 
+  if (!sideBarBookKey) return null;
+
   return isNotebookVisible ? (
     <>
       {!isNotebookPinned && (
@@ -243,8 +243,9 @@ const Notebook: React.FC = () => {
         }}
       >
         <style jsx>{`
-          @media (max-width: 640px) {
+          @media (max-width: 1024px) {
             .notebook-container {
+              ${isNotebookPinned ? '' : 'width: 100% !important; min-width: 100% !important; max-width: 100% !important;'}
               border-top-left-radius: 16px;
               border-top-right-radius: 16px;
             }
@@ -290,7 +291,7 @@ const Notebook: React.FC = () => {
         </div>
         {notebookActiveTab === 'ai' ? (
           <div className='flex min-h-0 flex-1 flex-col'>
-            <AIAssistant key={activeConversationId ?? 'new'} bookKey={sideBarBookKey} />
+            <AIAssistant key={sideBarBookKey} bookKey={sideBarBookKey} />
           </div>
         ) : notebookActiveTab === 'dictionary' ? (
           <DictionaryView />

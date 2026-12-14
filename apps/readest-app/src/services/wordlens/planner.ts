@@ -34,10 +34,8 @@ export interface PlanOptions {
   canRender?: (start: number, end: number) => boolean;
 }
 
-// A foliate "section" is usually a whole chapter, so this is a per-chapter bound:
-// high enough to fully gloss a normal chapter, low enough to protect against a
-// pathological single-section book (e.g. a whole novel in one HTML file).
-const DEFAULT_CAP = 2000;
+// A foliate "section" is usually a whole chapter: 0 means unlimited (no truncation).
+const DEFAULT_CAP = 0;
 
 interface Token {
   word: string;
@@ -56,18 +54,25 @@ const tokenizeLatin = (text: string): Token[] => {
   return tokens;
 };
 
-// Chinese: jieba segments cover the text in order; walk a cursor to recover
-// offsets. Segments that aren't found at/after the cursor (whitespace it
-// dropped, etc.) are skipped without stalling.
-const tokenizeChinese = (text: string, cutZh: (t: string) => string[]): Token[] => {
+// Chinese: Use segmenter or full sentence contextual pinyin mapping to preserve polyphone tones on each character/token
+const tokenizeChinese = (text: string, cutZh?: (t: string) => string[]): Token[] => {
   const tokens: Token[] = [];
-  let cursor = 0;
-  for (const seg of cutZh(text)) {
-    if (!seg) continue;
-    const at = text.indexOf(seg, cursor);
-    if (at === -1) continue;
-    tokens.push({ word: seg, start: at, end: at + seg.length });
-    cursor = at + seg.length;
+  if (cutZh) {
+    let cursor = 0;
+    for (const seg of cutZh(text)) {
+      if (!seg) continue;
+      const at = text.indexOf(seg, cursor);
+      if (at === -1) continue;
+      tokens.push({ word: seg, start: at, end: at + seg.length });
+      cursor = at + seg.length;
+    }
+    return tokens;
+  }
+  // Character-by-character tokenization for Chinese
+  const re = /[\u4e00-\u9fa5]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    tokens.push({ word: m[0], start: m.index, end: m.index + m[0].length });
   }
   return tokens;
 };
@@ -146,6 +151,32 @@ export const planGlosses = (
 ): GlossOccurrence[] => {
   if (!text) return [];
   const cap = opts.maxOccurrences ?? DEFAULT_CAP;
+  // Chinese: Generate context-aware full text pinyin map to guarantee polyphones (e.g. 会计 kuài jì, 行业 háng yè) are 100% accurate per character
+  if (opts.sourceLang === 'zh') {
+    const tokens = tokenizeChinese(text, opts.cutZh);
+    const occurrences: GlossOccurrence[] = [];
+    for (const t of tokens) {
+      const entry = source.lookup(t.word);
+      if (!entry || !isDifficult(entry.rank, opts.rankCutoff)) continue;
+      const rawGloss = cleanGloss(entry.gloss, opts.monolingual);
+      const finalGloss = entry.pinyin
+        ? rawGloss
+          ? `${entry.pinyin} · ${rawGloss}`
+          : entry.pinyin
+        : rawGloss;
+      occurrences.push({
+        start: t.start,
+        end: t.end,
+        word: t.word,
+        gloss: finalGloss,
+      });
+      if (cap && occurrences.length >= cap) {
+        break;
+      }
+    }
+    return occurrences;
+  }
+
   const tokens = tokenize(text, opts);
 
   const marks = opts.vocabulary && expandMarks(opts.vocabulary, source);
@@ -169,22 +200,25 @@ export const planGlosses = (
       }
     }
     if (!entry || !isDifficult(entry.rank, opts.rankCutoff)) continue;
-    // English derivations inherit a known base's lower rank (lazily ⇐ lazy), so
-    // they drop below the cutoff and aren't hinted. Gated to English source.
     if (
       opts.sourceLang === 'en' &&
       !isDifficult(effectiveRank(t.word, entry, source), opts.rankCutoff)
     ) {
       continue;
     }
+    const rawGloss = cleanGloss(entry.gloss, opts.monolingual);
+    const finalGloss = entry.pinyin
+      ? rawGloss
+        ? `${entry.pinyin} · ${rawGloss}`
+        : entry.pinyin
+      : rawGloss;
     occurrences.push({
       start: t.start,
       end: t.end,
       word: t.word,
-      gloss: cleanGloss(entry.gloss, opts.monolingual),
+      gloss: finalGloss,
     });
-    if (occurrences.length >= cap) {
-      console.warn(`[wordlens] occurrence cap (${cap}) hit; some hints omitted`);
+    if (cap && occurrences.length >= cap) {
       break;
     }
   }

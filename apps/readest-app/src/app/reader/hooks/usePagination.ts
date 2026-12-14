@@ -18,7 +18,6 @@ import { getCachedEinkRefreshSupported, refreshEinkScreen } from '@/utils/bridge
 import { isTauriAppPlatform } from '@/services/environment';
 import { tauriGetWindowLogicalPosition } from '@/utils/window';
 import { getReadingRulerMoveDirection } from '../utils/readingRuler';
-import { isPageOverflowing } from '../utils/pageOverflow';
 import { isDragPastPanEdge } from '../utils/turnGestureArena';
 import { hasReaderControlsOverlay, subscribeReaderOverlays } from '../utils/readerOverlay';
 import { useTouchInterceptor } from './useTouchInterceptor';
@@ -337,7 +336,12 @@ export const usePagination = (
     if (msg instanceof MessageEvent) {
       if (msg.data && msg.data.bookKey === bookKey) {
         const viewSettings = getViewSettings(bookKey)!;
-        if (msg.data.type === 'iframe-single-click') {
+        if (msg.data.type === 'iframe-double-click') {
+          const consumed = eventDispatcher.dispatchSync('iframe-single-click');
+          if (!consumed) {
+            setHoveredBookKey(hoveredBookKey ? null : bookKey);
+          }
+        } else if (msg.data.type === 'iframe-single-click') {
           const viewElement = containerRef.current;
           if (viewElement) {
             const { screenX } = msg.data;
@@ -376,61 +380,44 @@ export const usePagination = (
               windowY: msg.data.windowY,
             });
             if (!consumed) {
-              const centerStartX = zoneStartX + zoneWidth * 0.375;
-              const centerEndX = zoneStartX + zoneWidth * 0.625;
-              if (
-                viewSettings.disableClick! ||
-                (screenX >= centerStartX && screenX <= centerEndX)
-              ) {
-                // A page-filling image/table leaves nowhere else to tap for
-                // its viewer, so the center opens it (#6424). Only media
-                // from the reader's own handlers, which post from this window.
-                // A fixed-layout page that runs past the viewport hides its
-                // title, the other way to the toolbar, so the center keeps the
-                // toolbar (#6866).
-                const titleHidden =
-                  bookData.isFixedLayout &&
-                  !viewSettings.vertical &&
-                  !!viewRef.current &&
-                  isPageOverflowing(viewRef.current.renderer);
-                if (msg.data.media && msg.source === window && !titleHidden) {
-                  window.postMessage(
-                    { type: 'iframe-open-media', bookKey, ...msg.data.media },
-                    '*',
-                  );
-                  return;
-                }
-                // toggle visibility of the header bar and the footer bar
-                setHoveredBookKey(hoveredBookKey ? null : bookKey);
-                return;
-              }
-
-              if (hoveredBookKey) {
-                setHoveredBookKey(null);
-                return;
-              }
-
-              const side: PaginationSide =
-                screenX >= zoneCenterX
-                  ? viewSettings.fullscreenClickArea
-                    ? 'down'
-                    : viewSettings.swapClickArea
-                      ? 'left'
-                      : 'right'
-                  : viewSettings.fullscreenClickArea
-                    ? 'down'
-                    : viewSettings.swapClickArea
-                      ? 'right'
-                      : 'left';
-
-              if (viewSettings.readingRulerEnabled && dispatchReadingRulerMove(side)) {
-                return;
-              }
-
-              viewPagination(viewRef.current, viewSettings, side);
+              // toggle visibility of the header bar and the footer bar
+              setHoveredBookKey(hoveredBookKey ? null : bookKey);
+              return;
             }
+
+            if (viewSettings.disableClick!) {
+              return;
+            }
+
+            const centerStartX = viewStartX + viewRect.width * 0.375;
+            const centerEndX = viewStartX + viewRect.width * 0.625;
+            if (screenX >= centerStartX && screenX <= centerEndX) {
+              return;
+            }
+
+            const side: PaginationSide =
+              screenX >= zoneCenterX
+                ? viewSettings.fullscreenClickArea
+                  ? 'down'
+                  : viewSettings.swapClickArea
+                    ? 'left'
+                    : 'right'
+                : viewSettings.fullscreenClickArea
+                  ? 'down'
+                  : viewSettings.swapClickArea
+                    ? 'right'
+                    : 'left';
+
+            if (viewSettings.readingRulerEnabled && dispatchReadingRulerMove(side)) {
+              return;
+            }
+
+            viewPagination(viewRef.current, viewSettings, side);
           }
-        } else if (msg.data.type === 'iframe-wheel' && !viewSettings.scrolled) {
+        }
+      } else if (msg.data.type === 'iframe-wheel') {
+        const viewSettings = getViewSettings(bookKey);
+        if (!viewSettings?.scrolled) {
           // The wheel event is handled by the iframe itself in scrolled mode.
           // A panning page (fit-width or zoomed PDF) scrolls natively; a
           // vertical wheel only gets here once it sits at its top or bottom
@@ -451,12 +438,12 @@ export const usePagination = (
           } else if (deltaX > 0) {
             viewPagination(viewRef.current, viewSettings, 'right');
           }
-        } else if (msg.data.type === 'iframe-mouseup') {
-          if (msg.data.button === 3) {
-            viewRef.current?.history.back();
-          } else if (msg.data.button === 4) {
-            viewRef.current?.history.forward();
-          }
+        }
+      } else if (msg.data.type === 'iframe-mouseup') {
+        if (msg.data.button === 3) {
+          viewRef.current?.history.back();
+        } else if (msg.data.button === 4) {
+          viewRef.current?.history.forward();
         }
       }
     } else if (msg instanceof CustomEvent) {
@@ -507,7 +494,13 @@ export const usePagination = (
         }
       }
     } else {
-      if (msg.type === 'click') {
+      if (msg.type === 'dblclick') {
+        setHoveredBookKey(hoveredBookKey ? null : bookKey);
+      } else if (msg.type === 'click') {
+        if (hoveredBookKey) {
+          setHoveredBookKey(null);
+          return;
+        }
         const { clientX } = msg;
         // A click beside the page lands here, outside the page iframes. Like a
         // click on the page, it dismisses the selection toolbar first instead
@@ -522,6 +515,11 @@ export const usePagination = (
           return;
         }
         const width = window.innerWidth;
+        const centerStartX = width * 0.375;
+        const centerEndX = width * 0.625;
+        if (clientX >= centerStartX && clientX <= centerEndX) {
+          return;
+        }
         const leftThreshold = width * 0.5;
         const rightThreshold = width * 0.5;
         const viewSettings = getViewSettings(bookKey);

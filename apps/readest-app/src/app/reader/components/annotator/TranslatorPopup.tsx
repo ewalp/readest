@@ -1,36 +1,41 @@
 import React, { useEffect, useState } from 'react';
 import Popup from '@/components/Popup';
 import { Position } from '@/utils/sel';
-import { useEnv } from '@/context/EnvContext';
-import { useReaderStore } from '@/store/readerStore';
-import { useBookDataStore } from '@/store/bookDataStore';
-import { saveViewSettings } from '@/helpers/settings';
-import { useAuth } from '@/context/AuthContext';
-import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import { useTranslator } from '@/hooks/useTranslator';
-import { TRANSLATOR_LANGS } from '@/services/constants';
-import { isCustomTranslatorAllowed } from '@/utils/access';
-import {
-  UseTranslatorOptions,
-  getTranslatorDisplayLabel,
-  getTranslators,
-  isTranslatorAvailable,
-} from '@/services/translators';
-import Select from '@/components/Select';
+import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
+import { isTauriAppPlatform } from '@/services/environment';
 
-const notSupportedLangs = [''];
+interface ZuciItem {
+  name?: string;
+  isClick?: boolean;
+}
 
-const generateTranslatorLangs = () => {
-  return Object.fromEntries(
-    Object.entries(TRANSLATOR_LANGS).filter(([code]) => !notSupportedLangs.includes(code)),
-  );
-};
+interface BasicDefinitionItem {
+  definition?: string;
+  cixing?: string[];
+  zuci?: ZuciItem[];
+}
 
-const translatorLangs = generateTranslatorLangs();
+interface ComprehensiveDefinitionItem {
+  pinyin?: string;
+  basicDefinition?: BasicDefinitionItem[];
+}
+
+interface PinyinItem {
+  name: string;
+  voice?: string;
+}
+
+interface WordDetail {
+  traditional?: string;
+  radical?: string;
+  wordStrokeCount?: string;
+  pinyinList?: PinyinItem[];
+  comprehensiveDefinition?: ComprehensiveDefinitionItem[];
+}
 
 interface TranslatorPopupProps {
-  bookKey: string;
+  bookKey?: string;
   text: string;
   position: Position;
   trianglePosition: Position;
@@ -39,14 +44,7 @@ interface TranslatorPopupProps {
   onDismiss?: () => void;
 }
 
-interface TranslatorType {
-  name: string;
-  label: string;
-  disabled: boolean;
-}
-
 const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
-  bookKey,
   text,
   position,
   trianglePosition,
@@ -55,113 +53,122 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   onDismiss,
 }) => {
   const _ = useTranslation();
-  const { token } = useAuth();
-  const { envConfig } = useEnv();
-  const { getViewSettings } = useReaderStore();
-  const { settings, setSettings } = useSettingsStore();
-  const [providers, setProviders] = useState<TranslatorType[]>([]);
-  const [sourceLang, setSourceLang] = useState(
-    getViewSettings(bookKey)?.translateSourceLang ?? 'AUTO',
-  );
-  const [targetLang, setTargetLang] = useState(settings.globalReadSettings.translateTargetLang);
-  const [provider, setProvider] = useState(settings.globalReadSettings.translationProvider);
   const [translation, setTranslation] = useState<string | null>(null);
-  const [detectedSourceLang, setDetectedSourceLang] = useState<string | null>(null);
-
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The provider's own failure reason (HTTP status, upstream status code,
-  // network error), shown under the generic message so a failure can be
-  // diagnosed from the popup itself (#5823).
-  const [errorDetail, setErrorDetail] = useState<string | null>(null);
-  const book = useBookDataStore((s) => s.getBookData(bookKey)?.book);
-  const { translate, translator, translators } = useTranslator({
-    provider,
-    sourceLang,
-    targetLang,
-    promptId: getViewSettings(bookKey)?.translationPromptId,
-    bookTitle: book?.title,
-    bookAuthor: book?.author,
-  } as UseTranslatorOptions);
-
-  const handleSourceLangChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
-    setSourceLang(event.target.value);
-    saveViewSettings(envConfig, bookKey, 'translateSourceLang', event.target.value, true, false);
-  };
-
-  const handleTargetLangChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
-    settings.globalReadSettings.translateTargetLang = event.target.value;
-    setSettings(settings);
-    setTargetLang(event.target.value);
-  };
-
-  const handleProviderChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
-    const requestedProvider = event.target.value;
-    const availableTranslators = getTranslators().filter((t) =>
-      isTranslatorAvailable(t, !!token, isCustomTranslatorAllowed(token)),
-    );
-    const selectedTranslator =
-      availableTranslators.find((t) => t.name === requestedProvider) || availableTranslators[0]!;
-    if (selectedTranslator) {
-      settings.globalReadSettings.translationProvider = selectedTranslator.name;
-      setSettings(settings);
-      setProvider(selectedTranslator.name);
-    }
-  };
-
-  useEffect(() => {
-    const hasPremium = isCustomTranslatorAllowed(token);
-    const availableProviders = translators.map((t) => ({
-      name: t.name,
-      label: getTranslatorDisplayLabel(t, !!token, hasPremium, _),
-      disabled: !!t.disabled || (!!t.premiumRequired && !hasPremium),
-    }));
-    setProviders(availableProviders);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [translators, token]);
 
   useEffect(() => {
     setLoading(true);
     const fetchTranslation = async () => {
       setError(null);
-      setErrorDetail(null);
       setTranslation(null);
 
       try {
         const input = text.replaceAll('\n', '').trim();
-        const result = await translate([input]);
-        const translatedText = result[0];
-        const detectedSource = null;
-
-        if (!translatedText) {
-          throw new Error('No translation found');
+        if (!input) {
+          setTranslation('');
+          return;
         }
 
-        // Decode provider entities once while keeping any markup literal.
-        const decoder = document.createElement('textarea');
-        decoder.innerHTML = translatedText.replaceAll('<', '&lt;');
-        setTranslation(decoder.value);
-        if (sourceLang === 'AUTO' && detectedSource) {
-          setDetectedSourceLang(detectedSource);
+        const fetchFn = isTauriAppPlatform() ? tauriFetch : window.fetch;
+
+        // 拆分成单个字分别获取拼音及释义
+        const chars = Array.from(input).filter((c) => /[\u4e00-\u9fa5]/.test(c));
+        if (chars.length === 0) {
+          setTranslation('未检测到中文字释义。');
+          return;
         }
+
+        const results = await Promise.all(
+          chars.map(async (char) => {
+            try {
+              const detailUrl = `https://hanyuapp.baidu.com/dictapp/word/detail_getworddetail?wd=${encodeURIComponent(char)}&client=pc&lesson_from=xiaodu&smp_names=wordNewData1`;
+              const detailRes = await fetchFn(detailUrl, {
+                method: 'GET',
+                headers: {
+                  'Acs-Token': '163',
+                  Referer: 'https://hanyu.baidu.com/',
+                  'User-Agent':
+                    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36',
+                  Accept: 'application/json, text/plain, */*',
+                },
+              });
+
+              if (!detailRes.ok) {
+                return `${char}: 获取失败`;
+              }
+
+              const detailData = (await detailRes.json()) as {
+                data?: {
+                  detail?: WordDetail;
+                };
+              };
+              const detail = detailData?.data?.detail;
+              if (!detail) {
+                return `${char}: 未找到释义数据`;
+              }
+
+              const traditional = detail.traditional ? ` (繁:${detail.traditional})` : '';
+              const radical = detail.radical ? ` 部首:${detail.radical}` : '';
+              const strokes = detail.wordStrokeCount ? ` 笔画:${detail.wordStrokeCount}` : '';
+              const headerLine = `【${char}】${traditional}${radical}${strokes}`;
+
+              const definitions: string[] = [];
+              const compDef = detail.comprehensiveDefinition;
+              if (compDef && Array.isArray(compDef)) {
+                compDef.forEach((cd: ComprehensiveDefinitionItem) => {
+                  const py = cd.pinyin || '无';
+                  definitions.push(`  📖 读音: ${py}`);
+                  const basicDefs = cd.basicDefinition;
+                  if (basicDefs && Array.isArray(basicDefs)) {
+                    basicDefs.forEach((bd: BasicDefinitionItem, index: number) => {
+                      const defText = bd.definition || '';
+                      if (defText) {
+                        definitions.push(`     • 📝 释义${index + 1}: ${defText}`);
+                      }
+                      const zuciText =
+                        bd.zuci && Array.isArray(bd.zuci)
+                          ? bd.zuci
+                              .filter((z: ZuciItem) => z.name)
+                              .slice(0, 3)
+                              .map((z: ZuciItem) => z.name)
+                              .join('、')
+                          : '';
+                      if (zuciText) {
+                        definitions.push(`       🔤 组词: ${zuciText}`);
+                      }
+                    });
+                  }
+                });
+              }
+
+              if (
+                definitions.length === 0 &&
+                detail.pinyinList &&
+                Array.isArray(detail.pinyinList)
+              ) {
+                const pinyins = detail.pinyinList.map((p: PinyinItem) => p.name).join(', ');
+                definitions.push(`  • 拼音: ${pinyins}`);
+              }
+
+              return `${headerLine}\n${definitions.join('\n')}`;
+            } catch (_e) {
+              return `${char}: 查询出错`;
+            }
+          }),
+        );
+
+        setTranslation(results.join('\n\n'));
       } catch (err) {
         console.error(err);
-        // Only blame a missing login when this provider actually needs one;
-        // Azure/Google/Yandex run without a Readest account in the app.
-        if (translator?.authRequired && !token) {
-          setError(_('Unable to fetch the translation. Please log in first and try again.'));
-        } else {
-          setError(_('Unable to fetch the translation. Try again later.'));
-          setErrorDetail(err instanceof Error ? err.message : String(err));
-        }
+        setError('获取拼音/字典失败，请稍后重试。');
       } finally {
         setLoading(false);
       }
     };
 
     fetchTranslation();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, token, sourceLang, targetLang, provider, translate]);
+  }, [text]);
 
   return (
     <div>
@@ -171,98 +178,38 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
         minHeight={popupHeight}
         maxHeight={720}
         position={position}
-        // Tracks are space-separated (`_` in a Tailwind arbitrary value).
-        // Commas here emitted `grid-template-rows:1fr,auto,1fr,auto`, which the
-        // browser discards, leaving four implicit auto rows that sized to their
-        // content and pushed the translated pane and the provider footer past
-        // the popup's own max height with nothing scrollable to reach them.
-        // `minmax(0,...)` rather than a bare `1fr`: a bare fr floors at
-        // min-content, so the rows would refuse to shrink inside the capped
-        // popup and overflow it again.
-        className='grid h-full select-text grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]'
+        className='not-eink:text-white grid h-full select-text grid-rows-[auto,auto,1fr,auto] bg-gray-600'
         onDismiss={onDismiss}
       >
-        <div className='overflow-y-auto p-4 font-sans'>
+        <div className='max-h-[160px] overflow-y-auto p-4 font-sans'>
           <div className='mb-2 flex items-center justify-between'>
-            <h1 className='text-sm font-medium'>{_('Original Text')}</h1>
-            <Select
-              value={sourceLang}
-              onChange={handleSourceLangChange}
-              options={[
-                { value: 'AUTO', label: _('Auto Detect') },
-                ...Object.entries(translatorLangs)
-                  .sort((a, b) => a[1].localeCompare(b[1]))
-                  .map(([code, name]) => {
-                    const label =
-                      detectedSourceLang && sourceLang === 'AUTO' && code === 'AUTO'
-                        ? `${translatorLangs[detectedSourceLang] || detectedSourceLang} ` +
-                          _('(detected)')
-                        : name;
-                    return { value: code, label };
-                  }),
-              ]}
-            />
+            <h1 className='text-sm font-normal'>{_('Original Text')}</h1>
           </div>
-          <p dir='auto' className='text-base'>
-            {text}
-          </p>
+          <p className='text-base'>{text}</p>
         </div>
 
-        <div className='mx-4 shrink-0 border-t border-base-content/20'></div>
+        <div className='mx-4 flex-shrink-0 border-t border-base-content/20'></div>
 
         <div className='overflow-y-auto p-4 font-sans'>
           <div className='mb-2 flex items-center justify-between'>
-            <h2 className='text-sm font-medium'>{_('Translated Text')}</h2>
-            <Select
-              value={targetLang}
-              onChange={handleTargetLangChange}
-              options={[
-                { value: '', label: _('System Language') },
-                ...Object.entries(translatorLangs)
-                  .sort((a, b) => a[1].localeCompare(b[1]))
-                  .map(([code, name]) => ({ value: code, label: name })),
-              ]}
-            />
+            <h2 className='text-sm font-normal'>字典释义 / 拼音</h2>
           </div>
           {loading ? (
             <p className='text-base-content/80 italic'>{_('Loading...')}</p>
           ) : (
             <div>
               {error ? (
-                <div>
-                  <p className='text-base text-red-600'>{error}</p>
-                  {errorDetail && (
-                    <p className='mt-1 break-words text-xs text-base-content/60'>{errorDetail}</p>
-                  )}
-                </div>
+                <p className='text-base text-red-600'>{error}</p>
               ) : (
-                <p dir='auto' className='text-base'>
-                  {translation || _('No translation available.')}
+                <p className='not-eink:text-white/90 whitespace-pre-wrap text-base'>
+                  {translation || '无拼音/字典数据。'}
                 </p>
               )}
             </div>
           )}
         </div>
-        {/* No top border or tinted fill: the footer reads as part of the popup
-            surface, so its provider select can sit flush on the same color. */}
-        <div className='flex shrink-0 items-center justify-between gap-2 rounded-b-lg px-4 py-2'>
-          <div className='line-clamp-1 text-xs text-base-content/60'>
-            {provider &&
-              !loading &&
-              !error &&
-              _('Translated by {{provider}}.', {
-                provider: providers.find((p) => p.name === provider)?.label,
-              })}
-          </div>
-          <Select
-            value={provider}
-            onChange={handleProviderChange}
-            options={providers.map(({ name: value, label, disabled }) => ({
-              value,
-              label,
-              disabled,
-            }))}
-          />
+        <div className='flex shrink-0 items-center justify-between gap-2 rounded-b-lg px-4 py-2 text-xs opacity-60'>
+          <div>Powered by Baidu Hanyu</div>
         </div>
       </Popup>
     </div>

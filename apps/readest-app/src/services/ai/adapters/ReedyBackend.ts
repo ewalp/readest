@@ -118,6 +118,9 @@ export class ReedyBackend implements RetrievalBackend {
   async clearBook(bookHash: string): Promise<void> {
     const { reedy } = await this.reedyReady;
     await reedy.dropBookData(bookHash);
+    // Re-indexing regenerates the diagrams anyway; leaving stale SVGs behind
+    // would let an outdated render survive a re-index.
+    await reedy.dropMermaidSvgs(bookHash);
   }
 
   buildLookupTool(args: {
@@ -234,10 +237,16 @@ function embeddingModelIdFor(settings: AISettings): string {
   switch (settings.provider) {
     case 'ollama':
       return settings.ollamaEmbeddingModel || 'nomic-embed-text';
+    case 'openai':
+      return settings.openAiEmbeddingModel || 'text-embedding-3-small';
+    case 'deepseek':
+      return settings.deepseekEmbeddingModel || 'deepseek-v4-flash';
     case 'ai-gateway':
       return settings.aiGatewayEmbeddingModel || 'openai/text-embedding-3-small';
     case 'openrouter':
       return settings.openrouterEmbeddingModel || 'openai/text-embedding-3-small';
+    default:
+      return 'text-embedding-3-small';
   }
 }
 

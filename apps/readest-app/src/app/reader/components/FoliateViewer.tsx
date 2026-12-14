@@ -230,7 +230,6 @@ const FoliateViewer: React.FC<{
   const viewRef = useRef<FoliateView | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isViewCreated = useRef(false);
-  const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
@@ -727,6 +726,16 @@ const FoliateViewer: React.FC<{
         manageDialogueHighlight(detail.doc, viewSettings);
       }
 
+      // Trigger immediate Word Lens gloss rendering on section doc load
+      if (viewSettings?.wordLensEnabled && appService && !bookData?.isFixedLayout) {
+        const bookLang = bookData.book?.primaryLanguage;
+        void refreshSectionGlosses(
+          detail.doc,
+          viewSettings,
+          buildWordLensCtx(bookLang, detail.index),
+        );
+      }
+
       setTimeout(() => {
         const sectionIndex = detail.index;
         const booknotes = config.booknotes || [];
@@ -811,6 +820,7 @@ const FoliateViewer: React.FC<{
   // "Downloading…" toast on the first progress tick (the per-percent progress
   // lives in the Word Lens settings panel). `wordLensToastShownRef` de-dupes the
   // toast across the multiple section docs a refresh pass touches.
+  const doubleClickDisabled = useRef(false);
   const wordLensToastShownRef = useRef(false);
   // Re-render hints when this language's Learning / Mastered marks change, not
   // on every lookup the vocabulary records.
@@ -827,7 +837,7 @@ const FoliateViewer: React.FC<{
       .load(appService)
       .then(() => initVocabularySync());
   }, [appService]);
-  const buildWordLensCtx = (bookLang?: string | null) => {
+  const buildWordLensCtx = (bookLang?: string | null, sectionIndex?: number | string) => {
     // Read the live setting (not the first-render `settings` snapshot closed over
     // by the empty-deps `stabilizedHandler`) so toggling Auto-download mid-session
     // takes effect on the next section refresh.
@@ -836,6 +846,8 @@ const FoliateViewer: React.FC<{
       (liveSettings.globalReadSettings.wordLensAutoDownload ?? true) && !isMetered();
     return {
       appService: appService!,
+      bookKey,
+      sectionIndex,
       bookLang,
       appLang: getLocale(),
       allowDownload,
@@ -875,7 +887,7 @@ const FoliateViewer: React.FC<{
     // Fixed-layout (pre-paginated) books have no reflow room; injecting ruby
     // would overflow their fixed boxes, so skip Word Lens glosses there.
     const isFixedLayout = bookDoc.rendition?.layout === 'pre-paginated';
-    for (const { doc } of contents) {
+    for (const { doc, index } of contents) {
       if (doc) {
         const hasPending = doc.querySelectorAll('.warichu-pending').length > 0;
         const hasExisting = doc.querySelectorAll('.warichu-head').length > 0;
@@ -885,7 +897,7 @@ const FoliateViewer: React.FC<{
           relayoutWarichu(doc);
         }
         if (vs && appService && !isFixedLayout) {
-          void refreshSectionGlosses(doc, vs, buildWordLensCtx(bookLang));
+          void refreshSectionGlosses(doc, vs, buildWordLensCtx(bookLang, index));
         }
       }
     }
@@ -1141,7 +1153,6 @@ const FoliateViewer: React.FC<{
       view.renderer.setStyles?.(getStyles(viewSettings, undefined, getLoadedFonts()));
       applyTranslationStyle(viewSettings);
 
-      doubleClickDisabled.current = viewSettings.disableDoubleClick!;
       const animated = viewSettings.animated!;
       const eink = viewSettings.isEink!;
       const maxBlockSize = viewSettings.maxBlockSize!;
@@ -1485,11 +1496,11 @@ const FoliateViewer: React.FC<{
     // A settings change is the moment a fresh download may start; let the
     // one-time "Downloading…" toast fire again for it.
     wordLensToastShownRef.current = false;
-    for (const { doc } of contents) {
+    for (const { doc, index } of contents) {
       if (!doc) continue;
       whenSelectionClears(doc, () => {
         const latest = getViewSettings(bookKey);
-        if (latest) void refreshSectionGlosses(doc, latest, buildWordLensCtx(bookLang));
+        if (latest) void refreshSectionGlosses(doc, latest, buildWordLensCtx(bookLang, index));
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

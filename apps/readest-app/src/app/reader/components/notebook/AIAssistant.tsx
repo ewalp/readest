@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react';
+import { History, Plus, Trash2, ArrowLeft, MessageSquare, Pencil, FileDown } from 'lucide-react';
 import {
   AssistantRuntimeProvider,
   useLocalRuntime,
@@ -13,9 +14,16 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
-import { useBookProgress } from '@/store/readerProgressStore';
+import { useBookProgress, getBookProgress } from '@/store/readerProgressStore';
 import { useAIChatStore } from '@/store/aiChatStore';
-import { aiLogger, createTauriAdapter } from '@/services/ai';
+import { eventDispatcher } from '@/utils/event';
+import { conversationToMarkdown, makeConversationFilename } from '@/utils/aiConversationExport';
+import {
+  createTauriAdapter,
+  cancelBackgroundStream,
+  getBackgroundStream,
+  clearBackgroundStream,
+} from '@/services/ai';
 import {
   LegacyIdbBackend,
   ReedyBackend,
@@ -24,7 +32,8 @@ import {
   type RetrievalBackend,
   type SourceItem,
 } from '@/services/ai/adapters';
-import type { EmbeddingProgress, AISettings, AIMessage } from '@/services/ai/types';
+import type { AISettings, AIMessage } from '@/services/ai/types';
+import type { PromptMode } from '@/services/ai/prompts';
 import type { RetrievedChunk } from '@/services/reedy/retrieval/BookRetriever';
 import { useEnv } from '@/context/EnvContext';
 import { isTauriAppPlatform } from '@/services/environment';
@@ -32,8 +41,6 @@ import type { AppService } from '@/types/system';
 import { ReedyAssistant } from '@/services/reedy/ui/ReedyAssistant';
 import type { ReadingContextSnapshot } from '@/services/reedy/tools/builtins/types';
 
-import { Button } from '@/components/ui/button';
-import { Loader2Icon, BookOpenIcon } from 'lucide-react';
 import { Thread } from '@/components/assistant/Thread';
 
 // Helper function to convert AIMessage array to ExportedMessageRepository format
@@ -70,124 +77,270 @@ function convertToExportedMessages(
   });
 }
 
+const ChatHistoryList = ({
+  bookHash,
+  onSelect,
+  onClose,
+}: {
+  bookHash: string;
+  onSelect: (id: string) => void;
+  onClose: () => void;
+}) => {
+  const { conversations, deleteConversation, renameConversation, loadConversations } =
+    useAIChatStore();
+
+  useEffect(() => {
+    if (bookHash) loadConversations(bookHash);
+  }, [bookHash, loadConversations]);
+
+  return (
+    <div className='bg-base-100 flex h-full flex-col'>
+      <div className='border-base-300 bg-base-200 flex min-h-12 items-center border-b px-2'>
+        <button onClick={onClose} className='btn btn-ghost btn-sm btn-square'>
+          <ArrowLeft className='size-4' />
+        </button>
+        <span className='flex-1 text-center font-bold'>History</span>
+      </div>
+      <div className='flex-1 space-y-2 overflow-y-auto p-2'>
+        {conversations.length === 0 && (
+          <div className='text-base-content/50 flex h-full flex-col items-center justify-center'>
+            <History className='mb-2 size-8 opacity-20' />
+            <span className='text-sm'>No history yet</span>
+          </div>
+        )}
+        {conversations.map((c) => (
+          <div
+            key={c.id}
+            role='button'
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                onSelect(c.id);
+              }
+            }}
+            className='card bg-base-200 hover:bg-base-300 flex cursor-pointer flex-row items-center justify-between p-3 shadow-sm transition-colors'
+            onClick={() => onSelect(c.id)}
+          >
+            <div className='flex flex-1 flex-col overflow-hidden mr-2'>
+              <span className='truncate font-medium'>{c.title || 'Chat'}</span>
+              <span className='text-xs opacity-70'>{new Date(c.updatedAt).toLocaleString()}</span>
+            </div>
+            <div className='flex items-center gap-1 shrink-0'>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const newTitle = prompt('Rename conversation', c.title);
+                  if (newTitle && newTitle.trim()) {
+                    renameConversation(c.id, newTitle.trim());
+                  }
+                }}
+                className='btn btn-ghost text-base-content/60 hover:text-base-content btn-square btn-xs'
+                title='Rename'
+              >
+                <Pencil className='size-3.5' />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (confirm('Delete this conversation?')) {
+                    deleteConversation(c.id);
+                  }
+                }}
+                className='btn btn-ghost text-error btn-square btn-xs'
+                title='Delete'
+              >
+                <Trash2 className='size-4' />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 interface AIAssistantProps {
   bookKey: string;
 }
 
 // inner component that uses the runtime hook
-const AIAssistantChat = ({
-  aiSettings,
-  bookHash,
-  bookTitle,
-  authorName,
-  currentPage,
-  backend,
-  sourceStore,
-  currentTurnId,
-  setCurrentTurnId,
-  onSourceClick,
-  onResetIndex,
-}: {
-  aiSettings: AISettings;
-  bookHash: string;
-  bookTitle: string;
-  authorName: string;
-  currentPage: number;
-  backend: RetrievalBackend;
-  sourceStore: ReedySourceStore;
-  currentTurnId: string | null;
-  setCurrentTurnId: (id: string) => void;
-  onSourceClick?: (source: SourceItem) => void;
-  onResetIndex: () => void;
-}) => {
-  const {
-    activeConversationId,
-    messages: storedMessages,
-    addMessage,
-    isLoadingHistory,
-  } = useAIChatStore();
-
-  // use a ref to keep up-to-date options without triggering re-renders of the runtime
-  const optionsRef = useRef({
-    settings: aiSettings,
+const AIAssistantChat = memo(
+  ({
+    aiSettings,
     bookHash,
+    bookKey,
     bookTitle,
     authorName,
-    currentPage,
+    promptMode,
     backend,
     sourceStore,
-    onTurnStart: setCurrentTurnId,
-  });
+    currentTurnId,
+    setCurrentTurnId,
+    onSourceClick,
+    onResetIndex,
+  }: {
+    aiSettings: AISettings;
+    bookHash: string;
+    bookKey: string;
+    bookTitle: string;
+    authorName: string;
+    promptMode: PromptMode;
+    backend: RetrievalBackend;
+    sourceStore: ReedySourceStore;
+    currentTurnId: string | null;
+    setCurrentTurnId: (id: string) => void;
+    onSourceClick?: (source: SourceItem) => void;
+    onResetIndex: () => void;
+  }) => {
+    const { activeConversationId, isLoadingHistory } = useAIChatStore();
 
-  // update ref on every render with latest values
-  useEffect(() => {
-    optionsRef.current = {
+    // use a ref to keep up-to-date options without triggering re-renders of the runtime
+    const optionsRef = useRef({
       settings: aiSettings,
       bookHash,
       bookTitle,
       authorName,
-      currentPage,
+      promptMode,
       backend,
       sourceStore,
       onTurnStart: setCurrentTurnId,
-    };
-  });
+    });
 
-  // create adapter ONCE and keep it stable
-  const adapter = useMemo(() => {
-    // eslint-disable-next-line react-hooks/refs -- intentional: we read optionsRef inside a deferred callback, not during render
-    return createTauriAdapter(() => optionsRef.current);
-  }, []);
+    // update ref on every render with latest values
+    useEffect(() => {
+      optionsRef.current = {
+        settings: aiSettings,
+        bookHash,
+        bookTitle,
+        authorName,
+        promptMode,
+        backend,
+        sourceStore,
+        onTurnStart: setCurrentTurnId,
+      };
+    });
 
-  // Create history adapter to load/persist messages
-  const historyAdapter = useMemo<ThreadHistoryAdapter | undefined>(() => {
-    if (!activeConversationId) return undefined;
-
-    return {
-      async load() {
-        // storedMessages are already loaded by aiChatStore when conversation is selected
+    // create adapter ONCE and keep it stable
+    const adapter = useMemo(() => {
+      // Reading position is resolved LAZILY at send time instead of arriving as
+      // a prop. A `currentPage` prop changed on every page turn, which
+      // re-rendered this whole panel (and previously every assistant message
+      // subtree, re-running mermaid.render) on every single turn of a page.
+      // eslint-disable-next-line react-hooks/refs -- intentional: we read optionsRef inside a deferred callback, not during render
+      return createTauriAdapter(() => {
+        const progress = getBookProgress(bookKey);
         return {
-          messages: convertToExportedMessages(storedMessages),
+          ...optionsRef.current,
+          currentPage: progress?.pageinfo?.current ?? 0,
+          currentSectionIndex: progress?.section?.current ?? 0,
         };
-      },
-      async append(item) {
-        // item is ExportedMessageRepositoryItem - access the actual message via .message
-        const msg = item.message;
-        // Persist new messages to our store
-        if (activeConversationId && msg.role !== 'system') {
-          const textContent = msg.content
-            .filter(
-              (part): part is { type: 'text'; text: string } =>
-                'type' in part && part.type === 'text',
-            )
-            .map((part) => part.text)
-            .join('\n');
+      });
+    }, [bookKey]);
 
-          if (textContent) {
-            await addMessage({
-              conversationId: activeConversationId,
-              role: msg.role as 'user' | 'assistant',
-              content: textContent,
-            });
+    // Create history adapter to load/persist messages
+    const historyAdapter = useMemo<ThreadHistoryAdapter>(() => {
+      const stateObj = { pendingConversationPromise: null as Promise<string> | null };
+
+      return {
+        async load() {
+          const storedMessages = useAIChatStore.getState().messages;
+
+          // Check if there's a completed background stream with fuller content
+          const bg = getBackgroundStream();
+          if (bg && bg.bookHash === bookHash && bg.isComplete && bg.fullText) {
+            // Replace the last assistant message content with the complete bg stream text
+            const msgs = storedMessages.map((m) => ({ ...m }));
+            const lastAssistantIdx =
+              msgs.length - 1 - [...msgs].reverse().findIndex((m) => m.role === 'assistant');
+            if (lastAssistantIdx >= 0 && lastAssistantIdx < msgs.length) {
+              msgs[lastAssistantIdx]!.content = bg.fullText;
+            }
+            clearBackgroundStream();
+            return { messages: convertToExportedMessages(msgs) };
           }
-        }
-      },
-    };
-  }, [activeConversationId, storedMessages, addMessage]);
 
-  return (
-    <AIAssistantWithRuntime
-      adapter={adapter}
-      historyAdapter={historyAdapter}
-      onResetIndex={onResetIndex}
-      isLoadingHistory={isLoadingHistory}
-      hasActiveConversation={!!activeConversationId}
-      sourceStore={sourceStore}
-      currentTurnId={currentTurnId}
-      onSourceClick={onSourceClick}
-    />
-  );
-};
+          return {
+            messages: convertToExportedMessages(storedMessages),
+          };
+        },
+        async append(item) {
+          const msg = item.message;
+          if (msg.role === 'system') return;
+
+          // Assistant messages are completely managed by TauriChatAdapter background stream logic
+          if (msg.role === 'assistant') {
+            console.log(
+              '[historyAdapter] Skipping assistant message save - managed by background stream',
+            );
+            return;
+          }
+
+          let conversationId = useAIChatStore.getState().activeConversationId;
+          if (conversationId) {
+            const exists = useAIChatStore
+              .getState()
+              .conversations.some((c) => c.id === conversationId);
+            if (!exists) {
+              if (!stateObj.pendingConversationPromise) {
+                stateObj.pendingConversationPromise = useAIChatStore
+                  .getState()
+                  .createConversation(bookHash, 'Chat', conversationId)
+                  .finally(() => {
+                    stateObj.pendingConversationPromise = null;
+                  });
+              }
+              await stateObj.pendingConversationPromise;
+            }
+          } else {
+            if (!stateObj.pendingConversationPromise) {
+              stateObj.pendingConversationPromise = useAIChatStore
+                .getState()
+                .createConversation(bookHash, 'Chat')
+                .finally(() => {
+                  stateObj.pendingConversationPromise = null;
+                });
+            }
+            conversationId = await stateObj.pendingConversationPromise;
+          }
+
+          if (conversationId) {
+            const textContent = msg.content
+              .filter(
+                (part): part is { type: 'text'; text: string } =>
+                  'type' in part && part.type === 'text',
+              )
+              .map((part) => part.text)
+              .join('\n');
+
+            if (textContent) {
+              await useAIChatStore.getState().addMessage({
+                conversationId: conversationId,
+                role: msg.role as 'user' | 'assistant',
+                content: textContent,
+              });
+            }
+          }
+        },
+      };
+    }, [bookHash]);
+
+    return (
+      <AIAssistantWithRuntime
+        adapter={adapter}
+        historyAdapter={historyAdapter}
+        onResetIndex={onResetIndex}
+        isLoadingHistory={isLoadingHistory}
+        hasActiveConversation={!!activeConversationId}
+        bookHash={bookHash}
+        sourceStore={sourceStore}
+        currentTurnId={currentTurnId}
+        onSourceClick={onSourceClick}
+      />
+    );
+  },
+);
+
+AIAssistantChat.displayName = 'AIAssistantChat';
 
 const AIAssistantWithRuntime = ({
   adapter,
@@ -195,6 +348,7 @@ const AIAssistantWithRuntime = ({
   onResetIndex,
   isLoadingHistory,
   hasActiveConversation,
+  bookHash,
   sourceStore,
   currentTurnId,
   onSourceClick,
@@ -204,13 +358,18 @@ const AIAssistantWithRuntime = ({
   onResetIndex: () => void;
   isLoadingHistory: boolean;
   hasActiveConversation: boolean;
+  bookHash: string;
   sourceStore: ReedySourceStore;
   currentTurnId: string | null;
   onSourceClick?: (source: SourceItem) => void;
 }) => {
-  const runtime = useLocalRuntime(adapter, {
-    adapters: historyAdapter ? { history: historyAdapter } : undefined,
-  });
+  const config = useMemo(() => {
+    return {
+      adapters: historyAdapter ? { history: historyAdapter } : undefined,
+    };
+  }, [historyAdapter]);
+
+  const runtime = useLocalRuntime(adapter, config);
 
   if (!runtime) return null;
 
@@ -220,6 +379,7 @@ const AIAssistantWithRuntime = ({
         onResetIndex={onResetIndex}
         isLoadingHistory={isLoadingHistory}
         hasActiveConversation={hasActiveConversation}
+        bookHash={bookHash}
         sourceStore={sourceStore}
         currentTurnId={currentTurnId}
         onSourceClick={onSourceClick}
@@ -232,6 +392,7 @@ const ThreadWrapper = ({
   onResetIndex,
   isLoadingHistory,
   hasActiveConversation,
+  bookHash,
   sourceStore,
   currentTurnId,
   onSourceClick,
@@ -239,6 +400,7 @@ const ThreadWrapper = ({
   onResetIndex: () => void;
   isLoadingHistory: boolean;
   hasActiveConversation: boolean;
+  bookHash: string;
   sourceStore: ReedySourceStore;
   currentTurnId: string | null;
   onSourceClick?: (source: SourceItem) => void;
@@ -248,9 +410,29 @@ const ThreadWrapper = ({
   );
   const assistantRuntime = useAssistantRuntime();
   const { setActiveConversation } = useAIChatStore();
+  const hasResumedRef = useRef(false);
 
-  // Subscribe to the active turn's slot in the source store. Replaces the
-  // pre-Reedy 500ms poll over a module-global lastSources (per plan §M1.7).
+  useEffect(() => {
+    const thread = assistantRuntime.thread;
+    if (
+      !isLoadingHistory &&
+      hasActiveConversation &&
+      !hasResumedRef.current &&
+      thread.getState().messages.length === 0
+    ) {
+      const bg = getBackgroundStream();
+      if (bg && bg.bookHash === bookHash && !bg.isComplete) {
+        hasResumedRef.current = true;
+        setTimeout(() => {
+          console.log(
+            '[ThreadWrapper] Found active background stream, triggering startRun to resume UI',
+          );
+          thread.startRun(null);
+        }, 100);
+      }
+    }
+  }, [isLoadingHistory, hasActiveConversation, bookHash, assistantRuntime.thread]);
+
   useEffect(() => {
     if (!currentTurnId) {
       setSources([]);
@@ -261,6 +443,7 @@ const ThreadWrapper = ({
   }, [currentTurnId, sourceStore]);
 
   const handleClear = useCallback(() => {
+    cancelBackgroundStream();
     sourceStore.clear();
     setSources([]);
     setActiveConversation(null);
@@ -279,24 +462,23 @@ const ThreadWrapper = ({
   );
 };
 
-/**
- * Phase 4.3 router. Switches between the legacy / Reedy-MVP path
- * (LegacyAIAssistant) and the Phase 4 agent-runtime path
- * (ReedyAgentAssistantBridge) based on aiSettings.reedy.runtime.
- *
- * The split is at component boundary rather than inside one component
- * so hooks always run in stable order on whichever path is rendered.
- */
+import { GlobalMermaidModal } from '@/components/assistant/GlobalMermaidModal';
+import { MermaidBookProvider } from '@/components/assistant/MermaidBookContext';
+
 const AIAssistant = ({ bookKey }: AIAssistantProps) => {
   const { appService } = useEnv();
-  const { settings } = useSettingsStore();
+  // Per-field selectors: a whole-store subscription here re-rendered the AI
+  // panel (and every assistant message subtree) on any settings write.
+  const aiEnabled = useSettingsStore((s) => s.settings?.aiSettings?.enabled);
+  const reedyEnabled = useSettingsStore((s) => s.settings?.aiSettings?.reedy?.enabled);
+  const reedyRuntimeSetting = useSettingsStore((s) => s.settings?.aiSettings?.reedy?.runtime);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const bookData = getBookData(bookKey);
 
-  const reedyRuntime = settings?.aiSettings?.reedy?.runtime ?? 'mvp';
+  const reedyRuntime = reedyRuntimeSetting ?? 'mvp';
   const useAgentRuntime =
-    settings?.aiSettings?.enabled === true &&
-    settings?.aiSettings?.reedy?.enabled === true &&
+    aiEnabled === true &&
+    reedyEnabled === true &&
     reedyRuntime === 'agent' &&
     !!appService &&
     isTauriAppPlatform() &&
@@ -309,28 +491,43 @@ const AIAssistant = ({ bookKey }: AIAssistantProps) => {
 const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
   const _ = useTranslation();
   const { appService } = useEnv();
-  const { settings } = useSettingsStore();
+  // Per-field selector instead of a whole-store subscription: the store's
+  // identity changes on every write, which used to re-render the AI panel and
+  // every assistant message subtree along with it.
+  const settings = useSettingsStore((s) => s.settings);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const getView = useReaderStore((s) => s.getView);
   const bookData = getBookData(bookKey);
-  // Reactive: chat context follows the user's current reading position.
-  const progress = useBookProgress(bookKey);
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [_isLoading, setIsLoading] = useState(true);
   const [isIndexing, setIsIndexing] = useState(false);
-  const [indexProgress, setIndexProgress] = useState<EmbeddingProgress | null>(null);
+  const [indexProgress, setIndexProgress] = useState<number>(0);
+  const [indexingPhase, setIndexingPhase] = useState<string>('');
   const [indexed, setIndexed] = useState(false);
   const [currentTurnId, setCurrentTurnId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'chat' | 'history'>('chat');
+  const [promptMode, setPromptMode] = useState<PromptMode>('standard');
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const {
+    loadConversations,
+    conversations,
+    setActiveConversation,
+    activeConversationId,
+    createConversation,
+  } = useAIChatStore();
 
   const bookHash = bookKey.split('-')[0] || '';
   const bookTitle = bookData?.book?.title || 'Unknown';
   const authorName = bookData?.book?.author || '';
-  const currentPage = progress?.pageinfo?.current ?? 0;
   const aiSettings = settings?.aiSettings;
 
-  // Per-instance source store, plus the active backend chosen via the same
-  // selectBackend gate the chat adapter will hit (Reedy on Tauri when
-  // enabled; legacy IDB otherwise).
+  useEffect(() => {
+    if (bookHash) {
+      loadConversations(bookHash);
+    }
+  }, [bookHash, loadConversations]);
+
   const sourceStore = useMemo(() => new ReedySourceStore(), []);
   const backend = useMemo<RetrievalBackend | null>(() => {
     if (!aiSettings) return null;
@@ -342,44 +539,80 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
     return selectBackend({ settings: aiSettings, isTauri: isTauriAppPlatform(), legacy, reedy });
   }, [aiSettings, appService]);
 
-  // check if book is indexed on mount
   useEffect(() => {
-    if (bookHash && backend) {
-      backend.isIndexed(bookHash).then((result) => {
-        setIndexed(result);
-        setIsLoading(false);
-      });
-    } else if (!backend) {
-      setIsLoading(false);
-    } else {
+    async function checkIndex() {
+      if (!bookHash || !settings.aiSettings?.enabled) return;
+      if (backend) {
+        const isIndexed = await backend.isIndexed(bookHash);
+        setIndexed(isIndexed);
+      }
       setIsLoading(false);
     }
-  }, [bookHash, backend]);
+    checkIndex();
+  }, [bookHash, backend, settings.aiSettings?.enabled]);
 
-  const handleIndex = useCallback(async () => {
-    if (!bookData?.bookDoc || !aiSettings || !backend) return;
+  const performIndexing = useCallback(async () => {
+    if (!bookData?.bookDoc || isIndexing || indexed || !aiSettings || !backend) return;
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setIsIndexing(true);
+    setIndexProgress(0);
+
     try {
-      await backend.indexBook(bookData.bookDoc, bookHash, { onProgress: setIndexProgress });
+      if (backend.kind === 'legacy-idb') {
+        const { indexBook } = await import('@/services/ai/ragService');
+        await indexBook(
+          bookData.bookDoc,
+          bookHash,
+          settings.aiSettings,
+          (prog) => {
+            setIndexProgress(Math.round((prog.current / prog.total) * 100));
+            setIndexingPhase(prog.phase);
+          },
+          controller.signal,
+        );
+      } else {
+        await backend.indexBook(bookData.bookDoc, bookHash, {
+          onProgress: (p) => setIndexProgress(Math.round((p.current / p.total) * 100)),
+        });
+      }
       setIndexed(true);
     } catch (e) {
-      aiLogger.rag.indexError(bookHash, (e as Error).message);
+      if ((e as Error).message === 'Indexing aborted') {
+        console.log('[AIAssistant] Indexing cancelled');
+      } else {
+        console.error('[AIAssistant] Indexing failed', e);
+        alert('Indexing failed: ' + (e as Error).message);
+      }
     } finally {
       setIsIndexing(false);
-      setIndexProgress(null);
+      abortControllerRef.current = null;
     }
-  }, [bookData?.bookDoc, bookHash, aiSettings]);
+  }, [bookData, bookHash, settings.aiSettings, isIndexing, indexed, backend, aiSettings]);
+
+  const cancelIndexing = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setIsIndexing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => cancelIndexing();
+  }, [cancelIndexing]);
 
   const handleResetIndex = useCallback(async () => {
-    if (!appService || !backend) return;
-    if (!(await appService.ask(_('Are you sure you want to re-index this book?')))) return;
+    if (!backend) return;
+    if (appService && !(await appService.ask(_('Are you sure you want to re-index this book?'))))
+      return;
     await backend.clearBook(bookHash);
     setIndexed(false);
-  }, [bookHash, appService, backend, _]);
+    performIndexing();
+  }, [bookHash, appService, backend, _, performIndexing]);
 
-  // Navigate the reader to a clicked source's CFI. Legacy backend chunks have
-  // no CFI so the Thread component renders them as static rows — only Reedy
-  // sources are clickable in M1.10.
   const handleSourceClick = useCallback(
     (source: SourceItem) => {
       if (!source.cfi) return;
@@ -388,101 +621,190 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
     [bookKey, getView],
   );
 
-  if (!aiSettings?.enabled) {
+  if (!settings.aiSettings?.enabled) {
     return (
-      <div className='flex h-full items-center justify-center p-4'>
-        <p className='text-muted-foreground text-sm'>{_('Enable AI in Settings')}</p>
+      <div className='text-base-content/70 flex flex-col items-center justify-center p-8 text-center'>
+        <p>AI Assistant is disabled globally.</p>
+        <p className='text-sm'>Enable it in Settings {'>'} AI to use this feature.</p>
       </div>
     );
   }
 
-  // show nothing while checking index status to prevent flicker
-  if (isLoading) {
-    return null;
-  }
+  const handleNewChat = () => {
+    cancelBackgroundStream();
+    createConversation(bookHash, 'New Chat');
+    setViewMode('chat');
+  };
 
-  const progressPercent =
-    indexProgress?.phase === 'embedding' && indexProgress.total > 0
-      ? Math.round((indexProgress.current / indexProgress.total) * 100)
-      : 0;
+  /**
+   * Export the active conversation as Markdown (Obsidian-compatible).
+   *
+   * Reads messages from the store at click time rather than from a subscribed
+   * value: subscribing to `messages` here would re-render this whole panel on
+   * every streamed token, which is exactly the churn we are trying to avoid.
+   */
+  const handleExportChat = async () => {
+    const { messages, conversations } = useAIChatStore.getState();
+    if (messages.length === 0) {
+      eventDispatcher.dispatch('toast', {
+        type: 'warning',
+        message: _('No messages to export yet'),
+        timeout: 2000,
+      });
+      return;
+    }
 
-  if (!indexed && !isIndexing) {
-    return (
-      <div className='flex h-full flex-col items-center justify-center gap-3 p-4 text-center'>
-        <div className='bg-primary/10 rounded-full p-3'>
-          <BookOpenIcon className='text-primary size-6' />
-        </div>
-        <div>
-          <h3 className='text-foreground mb-0.5 text-sm font-medium'>{_('Index This Book')}</h3>
-          <p className='text-muted-foreground text-xs'>
-            {_('Enable AI search and chat for this book')}
-          </p>
-        </div>
-        <Button onClick={handleIndex} size='sm' className='h-8 text-xs'>
-          <BookOpenIcon className='mr-1.5 size-3.5' />
-          {_('Start Indexing')}
-        </Button>
-      </div>
-    );
-  }
+    const conversation = conversations.find((c) => c.id === activeConversationId);
+    const markdown = conversationToMarkdown(messages, {
+      bookTitle,
+      bookAuthor: authorName || undefined,
+      conversationTitle: conversation?.title,
+      exportedAt: Date.now(),
+    });
+    const filename = makeConversationFilename(bookTitle, conversation?.title);
 
-  if (isIndexing) {
-    return (
-      <div className='flex h-full flex-col items-center justify-center gap-3 p-4 text-center'>
-        <Loader2Icon className='text-primary size-6 animate-spin' />
-        <div>
-          <p className='text-foreground mb-1 text-sm font-medium'>{_('Indexing book...')}</p>
-          <p className='text-muted-foreground text-xs'>
-            {indexProgress?.phase === 'embedding'
-              ? `${indexProgress.current} / ${indexProgress.total} chunks`
-              : _('Preparing...')}
-          </p>
-        </div>
-        <div className='bg-muted h-1.5 w-32 overflow-hidden rounded-full'>
-          <div
-            className='bg-primary h-full transition-all duration-300'
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
-      </div>
-    );
-  }
+    const saved = await appService?.saveFile(filename, markdown, {
+      mimeType: 'text/markdown',
+      share: true,
+    });
+
+    if (appService?.isMacOSApp) return;
+    eventDispatcher.dispatch('toast', {
+      type: saved ? 'info' : 'warning',
+      message: saved ? _('Exported successfully') : _('Copied to clipboard'),
+      timeout: 2000,
+    });
+  };
 
   if (!backend) return null;
 
   return (
-    <AIAssistantChat
-      aiSettings={aiSettings}
-      bookHash={bookHash}
-      bookTitle={bookTitle}
-      authorName={authorName}
-      currentPage={currentPage}
-      backend={backend}
-      sourceStore={sourceStore}
-      currentTurnId={currentTurnId}
-      setCurrentTurnId={setCurrentTurnId}
-      onSourceClick={handleSourceClick}
-      onResetIndex={handleResetIndex}
-    />
+    <MermaidBookProvider bookHash={bookHash}>
+      <div className='bg-base-100 flex h-full flex-col'>
+        {(!indexed || isIndexing) && (
+          <div className='border-base-300 bg-base-200/50 flex items-center justify-between border-b px-4 py-2 text-sm'>
+            {!indexed && !isIndexing && (
+              <div className='flex w-full items-center justify-between'>
+                <span>Book not indexed for AI.</span>
+                <button
+                  className='btn btn-primary btn-xs'
+                  onClick={performIndexing}
+                  disabled={!bookData?.bookDoc}
+                >
+                  Start Indexing
+                </button>
+              </div>
+            )}
+
+            {isIndexing && (
+              <div className='flex w-full flex-col gap-2'>
+                <div className='flex items-center justify-between'>
+                  <span>
+                    Indexing... {indexingPhase} ({indexProgress}%)
+                  </span>
+                  <button className='btn btn-ghost btn-xs text-error' onClick={cancelIndexing}>
+                    Cancel
+                  </button>
+                </div>
+                <progress
+                  className='progress progress-primary w-full'
+                  value={indexProgress}
+                  max='100'
+                ></progress>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className='relative flex flex-1 flex-col overflow-hidden'>
+          {viewMode === 'history' ? (
+            <ChatHistoryList
+              bookHash={bookHash}
+              onSelect={async (id) => {
+                cancelBackgroundStream();
+                await setActiveConversation(id);
+                setViewMode('chat');
+              }}
+              onClose={() => setViewMode('chat')}
+            />
+          ) : (
+            <>
+              <div className='border-base-200 bg-base-100 flex min-h-12 items-center justify-between border-b px-4 py-2'>
+                <span className='mr-2 flex flex-1 items-center gap-2 truncate text-sm font-semibold opacity-70'>
+                  <MessageSquare className='size-4 shrink-0' />
+                  <span className='truncate'>
+                    {conversations.find((c) => c.id === activeConversationId)?.title || 'New Chat'}
+                  </span>
+                </span>
+                <div className='flex shrink-0 items-center gap-2'>
+                  <select
+                    className='select select-bordered select-xs bg-base-200 w-28'
+                    value={promptMode}
+                    onChange={(e) => setPromptMode(e.target.value as PromptMode)}
+                    title='Cognitive Mode'
+                  >
+                    <option value='standard'>标准模式</option>
+                    <option value='knowledge'>百科问答</option>
+                    <option value='devil'>反方思辨</option>
+                    <option value='feynman'>费曼模式</option>
+                    <option value='radar'>雷达模式</option>
+                    <option value='discussion'>对抗讨论</option>
+                  </select>
+                  <button
+                    onClick={handleExportChat}
+                    className='btn btn-ghost btn-sm btn-square'
+                    title='导出为 Markdown（可在 Obsidian 打开）'
+                  >
+                    <FileDown className='size-4' />
+                  </button>
+                  <button
+                    onClick={() => setViewMode('history')}
+                    className='btn btn-ghost btn-sm btn-square'
+                    title='History'
+                  >
+                    <History className='size-4' />
+                  </button>
+                  <button
+                    onClick={handleNewChat}
+                    className='btn btn-ghost btn-sm btn-square'
+                    title='New Chat'
+                  >
+                    <Plus className='size-4' />
+                  </button>
+                </div>
+              </div>
+              <div className='relative flex-1 overflow-hidden'>
+                <AIAssistantChat
+                  key={`${bookHash}-${activeConversationId || 'new'}`}
+                  aiSettings={aiSettings}
+                  bookHash={bookHash}
+                  bookKey={bookKey}
+                  bookTitle={bookTitle}
+                  authorName={authorName}
+                  promptMode={promptMode}
+                  backend={backend}
+                  sourceStore={sourceStore}
+                  currentTurnId={currentTurnId}
+                  setCurrentTurnId={setCurrentTurnId}
+                  onSourceClick={handleSourceClick}
+                  onResetIndex={handleResetIndex}
+                />
+              </div>
+            </>
+          )}
+        </div>
+        <GlobalMermaidModal />
+      </div>
+    </MermaidBookProvider>
   );
 };
 
-/**
- * Bridge from the notebook AI tab into the Phase 4 ReedyAssistant.
- *
- * Kept separate from AIAssistant so legacy props/state don't leak in
- * and we don't pay the cost of constructing the agent runtime when the
- * user is on the MVP path. The flag check in AIAssistant guarantees this
- * only renders when aiSettings.reedy.runtime === 'agent'.
- */
 const ReedyAgentAssistantBridge = ({ bookKey }: AIAssistantProps) => {
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
   const getBookData = useBookDataStore((s) => s.getBookData);
   const getView = useReaderStore((s) => s.getView);
   const bookData = getBookData(bookKey);
-  // Reactive: agent runtime needs the latest reading position to seed
-  // tool calls.
   const progress = useBookProgress(bookKey);
 
   const bookHash = bookKey.split('-')[0] || '';

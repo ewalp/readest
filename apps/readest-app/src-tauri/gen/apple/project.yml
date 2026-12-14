@@ -1,8 +1,8 @@
 name: Readest
 options:
-  bundleIdPrefix: com.bilingify.readest
+  bundleIdPrefix: com.walpinjd.readest
   deploymentTarget:
-    iOS: 16.4
+    iOS: 15.0
 fileGroups: [../../src]
 packages:
   Sentry:
@@ -15,8 +15,7 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: Readest
-      PRODUCT_BUNDLE_IDENTIFIER: com.bilingify.readest
-      DEVELOPMENT_TEAM: J5W48D69VR
+      PRODUCT_BUNDLE_IDENTIFIER: com.walpinjd.readest
 targetTemplates:
   app:
     type: application
@@ -82,6 +81,7 @@ targets:
         INFOPLIST_FILE: Readest_iOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: Readest_iOS/Readest_iOS.entitlements
         ENABLE_BITCODE: false
+        ENABLE_USER_SCRIPT_SANDBOXING: false
         ARCHS: [arm64]
         VALID_ARCHS: arm64
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME) $(TOOLCHAIN_DIR)/usr/lib/swift-5.0/$(PLATFORM_NAME)
@@ -119,15 +119,23 @@ targets:
       - sdk: CarPlay.framework
       - sdk: MediaPlayer.framework
     preBuildScripts:
-      - script: pnpm tauri ios xcode-script -v --platform ${PLATFORM_DISPLAY_NAME:?} --sdk-root ${SDKROOT:?} --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration ${CONFIGURATION:?} ${FORCE_COLOR} ${ARCHS:?}
+      - script: |
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$PATH"
+          if [ -s "$HOME/.nvm/nvm.sh" ]; then
+            . "$HOME/.nvm/nvm.sh"
+          fi
+          if [ -s "$HOME/.cargo/env" ]; then
+            . "$HOME/.cargo/env"
+          fi
+          pnpm tauri ios xcode-script -v --platform ${PLATFORM_DISPLAY_NAME:?} --sdk-root ${SDKROOT:?} --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration ${CONFIGURATION:?} ${FORCE_COLOR} ${ARCHS:?}
         name: Build Rust Code
         basedOnDependencyAnalysis: false
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
 
-  # Share-sheet extension that lets users send article URLs (or plain
-  # text) from Safari / Chrome / etc. directly to Readest. The extension grabs the URL via
+  # Share-sheet extension that lets users send article URLs from Safari /
+  # Chrome / etc. directly to Readest. The extension grabs the URL via
   # NSExtensionContext, encodes it into `readest://share?url=...`, and
   # opens the main app — which catches the deep-link via
   # `tauri-plugin-deep-link` and runs the clip-and-import pipeline.
@@ -155,23 +163,15 @@ targets:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
           NSExtensionAttributes:
-            # Web URLs, Safari web pages (the JS preprocessing result is a
-            # property list) and shared plain text (#6747). Do NOT use
+            # Web URLs + Safari web pages only. Do NOT add
             # NSExtensionActivationSupportsText: a .txt file is
-            # public.plain-text too, so that key makes the extension
-            # activate for plain-text FILES (the share sheet hangs). A file
-            # shared from Files also carries public.file-url, while text
-            # shared from an app carries public.plain-text alone, so the
-            # NOT file-url clauses keep book files on the main app's
-            # CFBundleDocumentTypes import path.
-            NSExtensionActivationRule: >-
-                SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $att,
-                (ANY $att.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
-                AND NOT ANY $att.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url")
-                OR ANY $att.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.property-list"
-                OR (ANY $att.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
-                AND NOT ANY $att.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url")
-                ).@count == $item.attachments.@count).@count >= 1
+            # public.plain-text (conforms to public.text), so that key makes
+            # this article-URL clipper activate for plain-text FILES it
+            # can't handle (the share sheet hangs). Book files must fall
+            # through to the main app's CFBundleDocumentTypes import path.
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
             # Runs GetPageContent.js inside the shared Safari page (with
             # the user's session) and hands the rendered DOM to
             # ShareViewController — the only way to capture login-walled
@@ -199,7 +199,7 @@ targets:
         # file was modified during the build", fix it by adding the
         # auto-derived keys to the source file, not by re-enabling this flag.
         SWIFT_VERSION: "5.0"
-        IPHONEOS_DEPLOYMENT_TARGET: 16.4
+        IPHONEOS_DEPLOYMENT_TARGET: 15.0
         ARCHS: [arm64]
         VALID_ARCHS: arm64
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
@@ -232,7 +232,7 @@ targets:
         # com.apple.security.application-groups, so the widget reads an empty
         # snapshot from the App Group and shows only the placeholder book icon.
         SWIFT_VERSION: "5.0"
-        IPHONEOS_DEPLOYMENT_TARGET: 16.4
+        IPHONEOS_DEPLOYMENT_TARGET: 15.0
         ARCHS: [arm64]
         VALID_ARCHS: arm64
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
