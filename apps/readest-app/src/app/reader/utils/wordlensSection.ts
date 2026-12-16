@@ -85,13 +85,11 @@ export const refreshSectionGlosses = async (
   ctx: RefreshContext,
 ): Promise<void> => {
   try {
-    if (!viewSettings.wordLensEnabled) {
-      clearGlosses(doc);
-      appliedLevelMap.delete(doc);
-      return;
-    }
-    // If this document already has glosses applied for the exact same level, DO NOT re-render / clear on scroll!
+    // If this document already has glosses applied for the exact same level (zh fast path), DO NOT re-render / clear on scroll!
     if (
+      viewSettings.wordLensEnabled &&
+      ctx.bookKey &&
+      toWordLensSource(ctx.bookLang) === 'zh' &&
       appliedLevelMap.get(doc) === viewSettings.wordLensLevel &&
       doc.querySelectorAll('.wl-gloss').length > 0
     ) {
@@ -110,7 +108,10 @@ export const refreshSectionGlosses = async (
     // split across adjacent text nodes (a translation's unwrapped tags leave
     // them) can't be hinted.
     if (clearGlosses(doc, viewSettings.wordLensEnabled)) ctx.onGlossesChanged?.();
-    if (!viewSettings.wordLensEnabled) return;
+    if (!viewSettings.wordLensEnabled) {
+      appliedLevelMap.delete(doc);
+      return;
+    }
     const source = toWordLensSource(ctx.bookLang);
     if (!source || !canTokenizeSource(source)) return;
     const hintTag = viewSettings.wordLensHintLang || ctx.appLang;

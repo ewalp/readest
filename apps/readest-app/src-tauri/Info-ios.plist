@@ -2,16 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
   <dict>
-    <key>CFBundleIdentifier</key>
-    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-    <key>CFBundleExecutable</key>
-    <string>$(EXECUTABLE_NAME)</string>
-    <key>CFBundleName</key>
-    <string>$(PRODUCT_NAME)</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Readest uses the local network to discover nearby devices and transfer books with Nearby BookDrop.</string>
     <key>CFBundleLocalizations</key>
     <array>
       <string>en</string>
@@ -51,6 +45,12 @@
     </array>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <!-- Keeps Read Aloud and audiobook playback running when the app is
+         backgrounded or the screen is locked. -->
+    <key>UIBackgroundModes</key>
+    <array>
+      <string>audio</string>
+    </array>
     <!-- Add-only Photos access. Readest never reads the library, but the
          WebView's "Add to Photos" image callout and the share sheet's
          "Save Image" activity both write through PHPhotoLibrary in-process;
@@ -95,10 +95,26 @@
     </array>
     <key>UIApplicationSceneManifest</key>
     <dict>
+      <!-- Readest creates one main window. Extra scenes requested by Files on
+           iPad have no WebView and appear black. Keep document handoffs in
+           the existing scene; retain the separate CarPlay role below. -->
       <key>UIApplicationSupportsMultipleScenes</key>
-      <true/>
+      <false/>
       <key>UISceneConfigurations</key>
       <dict>
+        <!-- UIKit can create the phone scene after a CarPlay-only launch
+             without asking the app delegate for a new configuration. -->
+        <key>UIWindowSceneSessionRoleApplication</key>
+        <array>
+          <dict>
+            <key>UISceneClassName</key>
+            <string>UIWindowScene</string>
+            <key>UISceneConfigurationName</key>
+            <string>Default</string>
+            <key>UISceneDelegateClassName</key>
+            <string>TaoSceneDelegate</string>
+          </dict>
+        </array>
         <key>CPTemplateApplicationSceneSessionRoleApplication</key>
         <array>
           <dict>

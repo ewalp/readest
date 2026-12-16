@@ -115,7 +115,7 @@ describe('fetchWithLookup', () => {
         res.end(req.method === 'HEAD' ? undefined : 'hello');
       }
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
 

@@ -1,6 +1,7 @@
 import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS, LONG_HOLD_THRESHOLD } from '@/services/constants';
 import { eventDispatcher } from '@/utils/event';
 import type { ImageViewerGesture, ViewSettings } from '@/types/book';
+import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
 import { TURN_GESTURE_LEFT_INSET_ATTRIBUTE } from './brightnessGesture';
 import { hasReaderModal } from './readerOverlay';
 import { hasScrollRoomY } from './wheelGesture';
@@ -625,7 +626,7 @@ const opensNote = (element: HTMLElement | null) => {
 
 export const handleClick = (
   bookKey: string,
-  _doubleClickDisabled: React.MutableRefObject<boolean>,
+  doubleClickDisabled: React.MutableRefObject<boolean>,
   isFixedLayout: boolean,
   isComicBook: boolean,
   event: MouseEvent,
@@ -653,7 +654,7 @@ export const handleClick = (
   // Decide at release; waiting for a possible double-click must not extend a hold.
   const isLongHold = !longHoldTimeout;
 
-  if (now - lastClickTime < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
+  if (!doubleClickDisabled.current && now - lastClickTime < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
     lastClickTime = now;
     // A comic page is one full-bleed image with no text on it, so the
     // double-click that starts a word selection everywhere else is free to do
@@ -765,6 +766,15 @@ export const handleClick = (
       return;
     }
 
+    // Word Lens: tapping a glossed word looks it up in the dictionary. Checked
+    // after the drag/long-hold guards so only a clean single tap triggers it.
+    const glossWord = findGlossWord(element);
+    if (glossWord) {
+      const ruby = element?.closest('ruby.wl-gloss') ?? null;
+      eventDispatcher.dispatch('wordlens-dictionary', { bookKey, element: ruby, word: glossWord });
+      return;
+    }
+
     // In reflowable books a single tap on an image/table opens the image gallery
     // / table zoom (#4584) — it is the only gesture that does, since long-press
     // fired mid-scroll and was removed (#5069). Media filling the page, and any
@@ -793,11 +803,18 @@ export const handleClick = (
       '*',
     );
   };
-  setTimeout(() => {
-    if (Date.now() - lastClickTime >= DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
-      postSingleClick();
-    }
-  }, DOUBLE_CLICK_INTERVAL_THRESHOLD_MS);
+  if (!doubleClickDisabled.current) {
+    setTimeout(() => {
+      if (Date.now() - lastClickTime >= DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
+        postSingleClick();
+      }
+    }, DOUBLE_CLICK_INTERVAL_THRESHOLD_MS);
+  } else {
+    // Mouse clicks remain synchronous. A touch-synthesized click waits one
+    // task so the parent realm can publish a native captured-turn claim.
+    if (layeredTurnTouchClaims.get(bookKey)?.ended) setTimeout(postSingleClick, 0);
+    else postSingleClick();
+  }
 };
 
 const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {

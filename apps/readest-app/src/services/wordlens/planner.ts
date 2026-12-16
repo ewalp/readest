@@ -184,7 +184,7 @@ export const planGlosses = (
   const occurrences: GlossOccurrence[] = [];
   let p = 0;
   for (const t of tokens) {
-    if (occurrences.length >= cap) break;
+    if (cap && occurrences.length >= cap) break;
     // A word inside a hinted phrase is covered by the phrase's hint.
     while (p < phrases.length && phrases[p]!.end <= t.start) p++;
     if (p < phrases.length && phrases[p]!.start < t.end) continue;
@@ -224,7 +224,8 @@ export const planGlosses = (
   }
   if (!phrases.length) return occurrences;
   // Keep the earliest hints in text order when the cap is hit.
-  return [...phrases, ...occurrences].sort((a, b) => a.start - b.start).slice(0, cap);
+  const merged = [...phrases, ...occurrences].sort((a, b) => a.start - b.start);
+  return cap ? merged.slice(0, cap) : merged;
 };
 
 // Index the marks by lemma too, so marking `running` covers `run` and `ran`.
