@@ -151,11 +151,15 @@ export const planGlosses = (
 ): GlossOccurrence[] => {
   if (!text) return [];
   const cap = opts.maxOccurrences ?? DEFAULT_CAP;
-  // Chinese: Generate context-aware full text pinyin map to guarantee polyphones (e.g. 会计 kuài jì, 行业 háng yè) are 100% accurate per character
+  // Chinese: match context-anchored AI overrides & multi-char polyphone phrases FIRST before Jieba splits them
   if (opts.sourceLang === 'zh') {
+    const contextual = source.matchContextual?.(text, opts.rankCutoff) ?? [];
     const tokens = tokenizeChinese(text, opts.cutZh);
     const occurrences: GlossOccurrence[] = [];
+    let cIdx = 0;
     for (const t of tokens) {
+      while (cIdx < contextual.length && contextual[cIdx]!.end <= t.start) cIdx++;
+      if (cIdx < contextual.length && contextual[cIdx]!.start < t.end) continue;
       const entry = source.lookup(t.word);
       if (!entry || !isDifficult(entry.rank, opts.rankCutoff)) continue;
       const rawGloss = cleanGloss(entry.gloss, opts.monolingual);
@@ -170,11 +174,12 @@ export const planGlosses = (
         word: t.word,
         gloss: finalGloss,
       });
-      if (cap && occurrences.length >= cap) {
+      if (cap && contextual.length + occurrences.length >= cap) {
         break;
       }
     }
-    return occurrences;
+    const merged = [...contextual, ...occurrences].sort((a, b) => a.start - b.start);
+    return cap ? merged.slice(0, cap) : merged;
   }
 
   const tokens = tokenize(text, opts);

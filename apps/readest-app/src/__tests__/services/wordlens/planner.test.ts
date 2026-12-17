@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { planGlosses } from '@/services/wordlens/planner';
 import { GlossIndex } from '@/services/wordlens/glossIndex';
+import { DynamicZhPinyinSource } from '@/services/wordlens/zhPinyinSource';
 import { getRankCutoff } from '@/services/wordlens/difficulty';
 import type { GlossSource, GlossEntry, GlossIndexData } from '@/services/wordlens/types';
 import zhEnFixture from '../../fixtures/wordlens/zh-en.fixture.json';
@@ -148,5 +149,34 @@ describe('planGlosses against a zh-en fixture', () => {
     expect(entry.r).toBeLessThan(cutoff);
     const occ = planGlosses(text, index, { sourceLang: 'zh', rankCutoff: cutoff, cutZh });
     expect(occ.map((o) => o.word)).not.toContain(word);
+  });
+});
+
+describe('Classical Chinese (文言文) polyphone & contextual AI overrides', () => {
+  it('annotates 少时 in 人见其少时 as shào shí even when Jieba splits 少 and 时', () => {
+    const src = new DynamicZhPinyinSource();
+    const occ = planGlosses('人见其少时', src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 3),
+      // Simulate Jieba splitting 少时 into separate single characters
+      cutZh: (t) => Array.from(t),
+    });
+    const shaoShi = occ.find((o) => o.word === '少时');
+    expect(shaoShi).toBeDefined();
+    expect(shaoShi?.gloss).toBe('shào shí');
+  });
+
+  it('applies context-anchored AI override without polluting other occurrences of the same character', () => {
+    const src = new DynamicZhPinyinSource();
+    src.setOverride('少', { context: '人见其少时', pinyin: 'shào', gloss: '年少' });
+    const occ = planGlosses('人见其少时，不知多少。', src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 1),
+      cutZh: (t) => Array.from(t),
+    });
+    const firstShao = occ.find((o) => o.start === 3 && o.word === '少');
+    const secondShao = occ.find((o) => o.start === 9 && o.word === '少');
+    expect(firstShao?.gloss).toBe('shào · 年少');
+    expect(secondShao?.gloss).toBe('shǎo');
   });
 });

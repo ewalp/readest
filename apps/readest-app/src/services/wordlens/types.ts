@@ -20,6 +20,8 @@ export interface GlossSource {
   lookup(word: string): GlossEntry | null;
   /** The headword a surface word inflects from (running → run), when known. */
   lemma?(word: string): string | null;
+  /** Optional context-aware / multi-char phrase matches that take priority over tokenization. */
+  matchContextual?(text: string, rankCutoff: number): GlossOccurrence[];
 }
 
 /** The reader's own marks from the vocabulary builder, keyed by normalized word. */
