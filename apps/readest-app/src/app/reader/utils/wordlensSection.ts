@@ -78,6 +78,14 @@ const NO_PACK: GlossSource = { lookup: () => null };
 const refreshGen = new WeakMap<Document, number>();
 const appliedLevelMap = new WeakMap<Document, number>();
 
+/** Detect whether a document's text is predominantly Chinese (handles EPUBs with missing/wrong dc:language metadata like 'en' or 'und'). */
+const isPredominantlyChinese = (doc: Document): boolean => {
+  const sample = (doc.body ?? doc.documentElement)?.textContent?.replace(/\s+/g, '').slice(0, 500) ?? '';
+  if (sample.length < 10) return false;
+  const hanMatches = sample.match(/[\u4e00-\u9fff]/g);
+  return !!hanMatches && hanMatches.length >= 10 && hanMatches.length / sample.length >= 0.3;
+};
+
 /** Re-render glosses for one section doc. Clears first, then injects if enabled. */
 export const refreshSectionGlosses = async (
   doc: Document,
@@ -85,11 +93,19 @@ export const refreshSectionGlosses = async (
   ctx: RefreshContext,
 ): Promise<void> => {
   try {
+    const rawSource = toWordLensSource(ctx.bookLang);
+    const source =
+      rawSource === 'zh' || (ctx.bookLang !== 'en' && !rawSource)
+        ? 'zh'
+        : isPredominantlyChinese(doc)
+          ? 'zh'
+          : rawSource;
+
     // If this document already has glosses applied for the exact same level (zh fast path), DO NOT re-render / clear on scroll!
     if (
       viewSettings.wordLensEnabled &&
       ctx.bookKey &&
-      toWordLensSource(ctx.bookLang) === 'zh' &&
+      source === 'zh' &&
       appliedLevelMap.get(doc) === viewSettings.wordLensLevel &&
       doc.querySelectorAll('.wl-gloss').length > 0
     ) {
@@ -112,7 +128,6 @@ export const refreshSectionGlosses = async (
       appliedLevelMap.delete(doc);
       return;
     }
-    const source = toWordLensSource(ctx.bookLang);
     if (!source || !canTokenizeSource(source)) return;
     const hintTag = viewSettings.wordLensHintLang || ctx.appLang;
     const hint = hintTag.toLowerCase().split('-')[0] || '';
@@ -179,7 +194,7 @@ export const refreshSectionGlosses = async (
       const occ = planGlosses(model.text, index ?? NO_PACK, {
         sourceLang: source,
         rankCutoff: getRankCutoff(source, viewSettings.wordLensLevel),
-        cutZh: source === 'zh' ? cutZh : undefined,
+        cutZh: source === 'zh' && isJiebaReady() ? cutZh : undefined,
         monolingual: hint === source, // en-en: gloss is a build-formatted definition
         vocabulary: ctx.vocabulary,
         canRender: model.canRender,
@@ -187,7 +202,15 @@ export const refreshSectionGlosses = async (
       if (zhVariant) for (const o of occ) o.gloss = runSimpleCC(o.gloss, zhVariant);
       if (occ.length) {
         applyGlosses(doc, model, occ);
+        appliedLevelMap.set(doc, level);
         ctx.onGlossesChanged?.();
+        if (ctx.bookKey && source === 'zh') {
+          import('@/services/wordlens/wordlensDB')
+            .then(({ wordLensDB }) => {
+              wordLensDB.saveSectionGlosses(ctx.bookKey!, sectionIndex, level, occ).catch(() => {});
+            })
+            .catch(() => {});
+        }
       }
     };
     // The reader may have selected text while the pack loaded.

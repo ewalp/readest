@@ -230,6 +230,7 @@ const FoliateViewer: React.FC<{
   const viewRef = useRef<FoliateView | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isViewCreated = useRef(false);
+  const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
@@ -820,7 +821,6 @@ const FoliateViewer: React.FC<{
   // "Downloading…" toast on the first progress tick (the per-percent progress
   // lives in the Word Lens settings panel). `wordLensToastShownRef` de-dupes the
   // toast across the multiple section docs a refresh pass touches.
-  const doubleClickDisabled = useRef(false);
   const wordLensToastShownRef = useRef(false);
   // Re-render hints when this language's Learning / Mastered marks change, not
   // on every lookup the vocabulary records.
@@ -1152,6 +1152,8 @@ const FoliateViewer: React.FC<{
       if (unmountedRef.current) removeTransformListenersRef.current();
       view.renderer.setStyles?.(getStyles(viewSettings, undefined, getLoadedFonts()));
       applyTranslationStyle(viewSettings);
+
+      doubleClickDisabled.current = !!viewSettings.disableDoubleClick;
 
       const animated = viewSettings.animated!;
       const eink = viewSettings.isEink!;

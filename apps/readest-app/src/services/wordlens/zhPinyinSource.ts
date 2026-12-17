@@ -97,7 +97,7 @@ export class DynamicZhPinyinSource implements GlossSource {
     if (!word || !/[\u4e00-\u9fa5]/.test(word)) return null;
 
     const rank = getZhRank(word);
-    const override = this.#overrides.get(word);
+    const override = this.#overrides.get(word) ?? aiCorrectionCache.get(word);
 
     // 1. Check AI override cache
     if (override) {

@@ -426,20 +426,12 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                     '@/app/reader/utils/wordlensSection'
                   );
                   const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
-                  const foliateView = (
-                    window as unknown as {
-                      __foliateView?: {
-                        renderer?: {
-                          getContents?: () => Array<{ doc?: Document; index?: number }>;
-                        };
-                      };
-                    }
-                  ).__foliateView;
+                  const foliateView = useReaderStore.getState().getView(bookKey);
                   const contents = foliateView?.renderer?.getContents?.() || [];
                   for (const { doc, index } of contents) {
                     if (doc && appService) {
                       clearGlosses(doc);
-                      void refreshSectionGlosses(doc, viewSettings, {
+                      await refreshSectionGlosses(doc, viewSettings, {
                         appService,
                         bookKey,
                         sectionIndex: index,
@@ -448,12 +440,10 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                       });
                     }
                   }
-                  setTimeout(() => {
-                    eventDispatcher.dispatch('toast', {
-                      type: 'success',
-                      message: _('全本注音与释义刷新完成！'),
-                    });
-                  }, 500);
+                  eventDispatcher.dispatch('toast', {
+                    type: 'success',
+                    message: _('全本注音与释义刷新完成！'),
+                  });
                 }}
                 className='btn btn-contrast btn-sm shrink-0'
               >
@@ -490,16 +480,10 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                     }
 
                     const source = new DynamicZhPinyinSource();
-                    const foliateView = (
-                      window as unknown as {
-                        __foliateView?: {
-                          renderer?: {
-                            getContents?: () => Array<{ doc?: Document; index?: number }>;
-                          };
-                        };
-                      }
-                    ).__foliateView;
+                    const foliateView = useReaderStore.getState().getView(bookKey);
                     const contents = foliateView?.renderer?.getContents?.() || [];
+                    const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
+                    await wordLensDB.clearBook(bookKey);
                     for (const { doc, index } of contents) {
                       if (doc) {
                         const { buildSectionTextModel } = await import(
