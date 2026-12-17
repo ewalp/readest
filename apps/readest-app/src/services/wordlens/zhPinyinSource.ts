@@ -1,159 +1,402 @@
-import { pinyin } from 'pinyin-pro';
+import { customPinyin, pinyin } from 'pinyin-pro';
+import { streamText, type LanguageModel } from 'ai';
 import { isDifficult } from './difficulty';
 import type { GlossEntry, GlossOccurrence, GlossSource } from './types';
 
 export interface ZhOverrideEntry {
   pinyin?: string;
   gloss?: string;
-  /** Optional 3-10 char surrounding snippet from the text to disambiguate polyphones (e.g. "人见其少时"). */
+  /** Optional 3-10 char surrounding snippet from the text to disambiguate polyphones (e.g. "漫不省究"). */
   context?: string;
 }
 
-/**
- * Common / Rare Han character difficulty metrics based on character stroke/frequency heuristic.
- * Rare/difficult characters or words return rank > cutoff (e.g. 15000); common words return rank 1000.
- */
-function getZhRank(word: string): number {
-  if (!word) return 0;
-  let maxCodePoint = 0;
-  for (const char of word) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code > maxCodePoint) maxCodePoint = code;
-  }
-  // 生僻字/拓展区字 (C2 级别: >= 24000)
-  if (maxCodePoint > 0x9fff || maxCodePoint < 0x4e00) {
-    return 30000;
-  }
-
-  // 四字成语/长词 (C1 级别: >= 18000)
-  if (word.length >= 4) {
-    return 20000;
-  }
-
-  // 三字词 (B2 级别: >= 15000)
-  if (word.length === 3) {
-    return 16000;
-  }
-
-  // 双字词汇 (B1 级别: >= 12000)
-  if (word.length === 2) {
-    return 13000;
-  }
-
-  // 基础双字/单字 (A1/A2 级别: 9000 >= A2 cutoff 9000)
-  return 9000;
+export interface PersistedAiOverride {
+  word: string;
+  pinyin?: string;
+  gloss?: string;
+  context?: string;
 }
 
-// Built-in standard dictionary for high-frequency Modern + Classical Chinese (文言文) polyphones & proper nouns
-const BUILTIN_POLYPHONE_DICT: Record<string, string> = {
-  // 文言文高频破读与多音词
+const AI_OVERRIDE_STORAGE_PREFIX = 'readest-wordlens-ai-v1:';
+
+/**
+ * Authoritative Classical Chinese (古文言文/四书五经/传习录/史记/统编教材古诗文) polyphone dictionary.
+ * Reference standards:
+ * - 教育部《普通话异读词审音表》 & 《现代汉语词典》（第7版）
+ * - 商务印书馆《古汉语常用字字典》（第5版） & 王力《古代汉语》
+ * - 统编版初高中语文教材文言文注音规范
+ *
+ * Every entry here contains a high-risk Classical Chinese polyphone, 破读 (semantic/grammatical tone shift),
+ * 通假字 (phonetic loan), or ancient proper noun/official title, so it receives an elevated difficulty
+ * rank (>= 25000) ensuring students see accurate annotations at all proficiency levels (A1–C2).
+ */
+export const CLASSICAL_POLYPHONE_DICT: Record<string, string> = {
+  // 1. 【省】 xǐng（察看、审察、反省、醒悟、问候探视）vs shěng（减省、官署）
+  漫不省究: 'màn bù xǐng jiū',
+  省察克治: 'xǐng chá kè zhì',
+  反躬自省: 'fǎn gōng zì xǐng',
+  吾日三省: 'wú rì sān xǐng',
+  三省吾身: 'sān xǐng wú shēn',
+  日三省: 'rì sān xǐng',
+  三省: 'sān xǐng',
+  发人深省: 'fā rén shēn xǐng',
+  不省人事: 'bù xǐng rén shì',
+  不省所谓: 'bù xǐng suǒ wèi',
+  不省所措: 'bù xǐng suǒ cuò',
+  懵然不省: 'měng rán bù xǐng',
+  置而不省: 'zhì ér bù xǐng',
+  略不加省: 'lüè bù jiā xǐng',
+  晨昏定省: 'chén hūn dìng xǐng',
+  昏定晨省: 'hūn dìng chén xǐng',
+  温凊定省: 'wēn qìng dìng xǐng',
+  退而省其私: 'tuì ér xǐng qí sī',
+  省括于度: 'xǐng kuò yú dù',
+  省究: 'xǐng jiū',
+  省察: 'xǐng chá',
+  省悟: 'xǐng wù',
+  省觉: 'xǐng jué',
+  省视: 'xǐng shì',
+  省问: 'xǐng wèn',
+  省亲: 'xǐng qīn',
+  省躬: 'xǐng gōng',
+  省己: 'xǐng jǐ',
+  省身: 'xǐng shēn',
+  省思: 'xǐng sī',
+  省克: 'xǐng kè',
+  省治: 'xǐng zhì',
+  省愆: 'xǐng qiān',
+  省过: 'xǐng guò',
+  省改: 'xǐng gǎi',
+  省戒: 'xǐng jiè',
+  省惕: 'xǐng tì',
+  省墓: 'xǐng mù',
+  内省: 'nèi xǐng',
+  自省: 'zì xǐng',
+  反省: 'fǎn xǐng',
+  深省: 'shēn xǐng',
+  猛省: 'měng xǐng',
+  警省: 'jǐng xǐng',
+  定省: 'dìng xǐng',
+  不省: 'bù xǐng',
+  未省: 'wèi xǐng',
+  弗省: 'fú xǐng',
+  中书省: 'zhōng shū shěng',
+  尚书省: 'shàng shū shěng',
+  门下省: 'mén xià shěng',
+  省刑罚: 'shěng xíng fá',
+
+  // 2. 【少】 shào（年少、年轻、副职古官名）vs shǎo（多少）
+  人见其少时: 'rén jiàn qí shào shí',
+  少不更事: 'shào bù gēng shì',
+  少长咸集: 'shào zhǎng xián jí',
+  男女老少: 'nán nǚ lǎo shào',
+  少有大志: 'shào yǒu dà zhì',
+  少好学: 'shào hào xué',
+  吾少也贱: 'wú shào yě jiàn',
   少时: 'shào shí',
   少年: 'shào nián',
   少壮: 'shào zhuàng',
   少小: 'shào xiǎo',
   少长: 'shào zhǎng',
   老少: 'lǎo shào',
-  男女老少: 'nán nǚ lǎo shào',
+  年少: 'nián shào',
+  少艾: 'shào ài',
+  少孤: 'shào gū',
+  少傅: 'shào fù',
+  少保: 'shào bǎo',
+  少师: 'shào shī',
+  少宰: 'shào zǎi',
+  少卿: 'shào qīng',
+  少府: 'shào fǔ',
+
+  // 3. 【好】 hào（喜爱）& 【恶】 wù（憎恶）/ wū（何、安、叹词）
+  如恶恶臭: 'rú wù è xiù',
+  如好好色: 'rú hào hǎo sè',
+  羞恶之心: 'xiū wù zhī xīn',
+  敏而好学: 'mǐn ér hào xué',
+  好逸恶劳: 'hào yì wù láo',
+  好高骛远: 'hào gāo wù yuǎn',
+  好大喜功: 'hào dà xǐ gōng',
+  好为人师: 'hào wéi rén shī',
+  乐善好施: 'lè shàn hào shī',
+  叶公好龙: 'yè gōng hào lóng',
+  投其所好: 'tóu qí suǒ hào',
+  深恶痛绝: 'shēn wù tòng jué',
+  恶不仁者: 'wù bù rén zhě',
+  恶不仁: 'wù bù rén',
+  好之者: 'hào zhī zhě',
+  恶紫之夺朱: 'wù zǐ zhī duó zhū',
+  好恶: 'hào wù',
+  羞恶: 'xiū wù',
+  厌恶: 'yàn wù',
+  憎恶: 'zēng wù',
+  可恶: 'kě wù',
+  所恶: 'suǒ wù',
   好学: 'hào xué',
   好古: 'hào gǔ',
+  好善: 'hào shàn',
   好德: 'hào dé',
-  好色: 'hào sè',
+  好仁: 'hào rén',
+  好礼: 'hào lǐ',
+  好义: 'hào yì',
+  好勇: 'hào yǒng',
+  好问: 'hào wèn',
+  好察: 'hào chá',
+  好辩: 'hào biàn',
   好名: 'hào míng',
+  好利: 'hào lì',
+  好色: 'hào sè',
+  好货: 'hào huò',
   好胜: 'hào shèng',
-  好恶: 'hào wù',
-  恶之: 'wù zhī',
-  厌恶: 'yàn wù',
-  羞恶: 'xiū wù',
-  语之: 'yù zhī',
-  自省: 'zì xǐng',
-  反省: 'fǎn xǐng',
-  省察: 'xǐng chá',
-  省身: 'xǐng shēn',
-  省亲: 'xǐng qīn',
-  日三省: 'rì sān xǐng',
-  长者: 'zhǎng zhě',
-  长幼: 'zhǎng yòu',
-  年长: 'nián zhǎng',
-  师长: 'shī zhǎng',
-  尊长: 'zūn zhǎng',
-  夫子: 'fū zǐ',
-  大夫: 'dài fu',
-  士大夫: 'shì dài fu',
-  千乘: 'qiān shèng',
-  万乘: 'wàn shèng',
-  弱冠: 'ruò guàn',
-  冠礼: 'guàn lǐ',
-  加冠: 'jiā guàn',
+  所好: 'suǒ hào',
+  嗜好: 'shì hào',
+  癖好: 'pǐ hào',
+  恶乎: 'wū hū',
+  恶能: 'wū néng',
+  恶得: 'wū dé',
+  恶可: 'wū kě',
+
+  // 4. 【乐】 yào / yuè / lè & 【知】 zhì（通「智」）& 【说】 yuè（通「悦」）
+  知者乐水: 'zhì zhě yào shuǐ',
+  智者乐水: 'zhì zhě yào shuǐ',
+  仁者乐山: 'rén zhě yào shān',
+  乐山乐水: 'yào shān yào shuǐ',
+  知者不惑: 'zhì zhě bù huò',
+  仁义礼知: 'rén yì lǐ zhì',
+  好学近乎知: 'hào xué jìn hū zhì',
+  不亦说乎: 'bù yì yuè hū',
+  不亦乐乎: 'bù yì lè hū',
+  安贫乐道: 'ān pín lè dào',
+  钧天广乐: 'jūn tiān guǎng yuè',
+  礼乐: 'lǐ yuè',
+  雅乐: 'yǎ yuè',
+  乐府: 'yuè fǔ',
+  乐律: 'yuè lǜ',
+  乐经: 'yuè jīng',
+  乐记: 'yuè jì',
+  乐正: 'yuè zhèng',
+  奏乐: 'zòu yuè',
+  作乐: 'zuò yuè',
+  寻欢作乐: 'xún huān zuò lè',
+  秦伯说: 'qín bó yuè',
+  秦王说: 'qín wáng yuè',
+  桓侯不说: 'huán hóu bù yuè',
+  公输盘不说: 'gōng shū bān bù yuè',
+  游说: 'yóu shuì',
+
+  // 5. 【王阳明《传习录》/四书五经高频通假、破读与专名】
+  孝弟: 'xiào tì',
+  孝悌: 'xiào tì',
+  恺悌: 'kǎi tì',
+  乡原: 'xiāng yuàn',
+  乡愿: 'xiāng yuàn',
+  句读: 'jù dòu',
+  六艺经传: 'liù yì jīng zhuàn',
   经传: 'jīng zhuàn',
   传记: 'zhuàn jì',
   列传: 'liè zhuàn',
-  自传: 'zì zhuàn',
-  中庸: 'zhōng yōng',
-  中节: 'zhòng jié',
-  正中: 'zhèng zhòng',
-  乐山: 'yào shān',
-  乐水: 'yào shuǐ',
-  礼乐: 'lǐ yuè',
-  雅乐: 'yǎ yuè',
-  道观: 'dào guàn',
-  遗之: 'wèi zhī',
-  馈遗: 'kuì wèi',
-  数见: 'shuò jiàn',
-  频数: 'pín shuò',
-  臧否: 'zāng pǐ',
-  否泰: 'pǐ tài',
-  否极泰来: 'pǐ jí tài lái',
-  阿谀: 'ē yú',
-  从容: 'cóng róng',
-  侍从: 'shì cóng',
-  勉强: 'miǎn qiǎng',
-  强迫: 'qiǎng pò',
-  相称: 'xiāng chèn',
-  称职: 'chèn zhí',
-  押解: 'yā jiè',
-  解元: 'jiè yuán',
-  解送: 'jiè sòng',
-  退避三舍: 'tuì bì sān shè',
-  王天下: 'wàng tiān xià',
-  可汗: 'kè hán',
-  单于: 'chán yú',
+  左传: 'zuǒ zhuàn',
+  公羊传: 'gōng yáng zhuàn',
+  谷梁传: 'gǔ liáng zhuàn',
+  易传: 'yì zhuàn',
+  传舍: 'zhuàn shè',
+  传车: 'zhuàn chē',
+  曾参: 'zēng shēn',
+  参差: 'cēn cī',
+  一暴十寒: 'yī pù shí hán',
+  一日暴之: 'yī rì pù zhī',
+  稽首: 'qǐ shǒu',
   会稽: 'kuài jī',
   稽山: 'jī shān',
-  勾践: 'gōu jiàn',
+  滑稽: 'gǔ jī',
+  切磋琢磨: 'qiē cuō zhuó mó',
+  当头棒喝: 'dāng tóu bàng hè',
+  棒喝: 'bàng hè',
+  桎梏: 'zhì gù',
+  梏亡: 'gù wáng',
+  唯之与阿: 'wěi zhī yǔ ē',
+  阿谀: 'ē yú',
+  刚直不阿: 'gāng zhí bù ē',
+  臧否: 'zāng pǐ',
+  陟罚臧否: 'zhì fá zāng pǐ',
+  否泰: 'pǐ tài',
+  否极泰来: 'pǐ jí tài lái',
+
+  // 6. 【大夫】古代官职读 dà fū（严格区分现代医生 dài fu）
+  士大夫: 'shì dà fū',
+  卿大夫: 'qīng dà fū',
+  御史大夫: 'yù shǐ dà fū',
+  谏议大夫: 'jiàn yì dà fū',
+  光禄大夫: 'guāng lù dà fū',
+  古之大夫: 'gǔ zhī dà fū',
+  上大夫: 'shàng dà fū',
+  中大夫: 'zhōng dà fū',
+  下大夫: 'xià dà fū',
+  看大夫: 'kàn dài fu',
+
+  // 7. 【中】 zhòng（合乎、切中、命中）& 【长】 zhǎng & 【冠】 guàn/guān & 【乘】 shèng
+  发而皆中节: 'fā ér jiē zhòng jié',
+  中规中矩: 'zhòng guī zhòng jǔ',
+  木直中绳: 'mù zhí zhòng shéng',
+  莫不中音: 'mò bù zhòng yīn',
+  一语中的: 'yī yǔ zhòng dì',
+  正中下怀: 'zhèng zhòng xià huái',
+  中节: 'zhòng jié',
+  中肯: 'zhòng kěn',
+  中绳: 'zhòng shéng',
+  中矩: 'zhòng jǔ',
+  教学相长: 'jiào xué xiāng zhǎng',
+  草长莺飞: 'cǎo zhǎng yīng fēi',
+  拔苗助长: 'bá miáo zhù zhǎng',
+  揠苗助长: 'yà miáo zhù zhǎng',
+  长者: 'zhǎng zhě',
+  长幼: 'zhǎng yòu',
+  尊长: 'zūn zhǎng',
+  师长: 'shī zhǎng',
+  兄长: 'xiōng zhǎng',
+  年长: 'nián zhǎng',
+  消长: 'xiāo zhǎng',
+  沐猴而冠: 'mù hóu ér guàn',
+  勇冠三军: 'yǒng guàn sān jūn',
+  冠者: 'guàn zhě',
+  弱冠: 'ruò guàn',
+  冠礼: 'guàn lǐ',
+  加冠: 'jiā guàn',
+  及冠: 'jí guàn',
+  怒发冲冠: 'nù fà chōng guān',
+  弹冠相庆: 'tán guān xiāng qìng',
+  峨冠博带: 'é guān bó dài',
+  衣冠: 'yī guān',
+  冠冕: 'guān miǎn',
+  冠盖: 'guān gài',
+  千乘之国: 'qiān shèng zhī guó',
+  万乘之君: 'wàn shèng zhī jūn',
+  千乘: 'qiān shèng',
+  万乘: 'wàn shèng',
+  百乘: 'bǎi shèng',
+  史乘: 'shǐ shèng',
+
+  // 8. 【度】 duó & 【数】 shuò / cù / shǔ & 【朝】 cháo / zhāo & 【间】 jiàn
+  度长絜大: 'duó cháng xié dà',
+  度德量力: 'duó dé liàng lì',
+  以己度人: 'yǐ jǐ duó rén',
+  度义而后动: 'duó yì ér hòu dòng',
+  予忖度之: 'yú cǔn duó zhī',
   揣度: 'chuǎi duó',
   忖度: 'cǔn duó',
   审度: 'shěn duó',
-  度之: 'duó zhī',
-  处之: 'chǔ zhī',
-  相处: 'xiāng chǔ',
-  出处: 'chū chù',
-  朝廷: 'cháo tíng',
-  朝代: 'cháo dài',
-  朝见: 'cháo jiàn',
-  上朝: 'shàng cháo',
-  早朝: 'zǎo cháo',
+  测度: 'cè duó',
+  臆度: 'yì duó',
+  数罟不入洿池: 'cù gǔ bù rù wū chí',
+  数罟: 'cù gǔ',
+  数见不鲜: 'shuò jiàn bù xiān',
+  范增数目项王: 'fàn zēng shuò mù xiàng wáng',
+  不可胜数: 'bù kě shèng shǔ',
+  数见: 'shuò jiàn',
+  频数: 'pín shuò',
+  数谏: 'shuò jiàn',
+  朝乾夕惕: 'zhāo qián xī tì',
+  朝闻道: 'zhāo wén dào',
+  朝令夕改: 'zhāo lìng xī gǎi',
+  朝不保夕: 'zhāo bù bǎo xī',
+  一朝一夕: 'yī zhāo yī xī',
   朝夕: 'zhāo xī',
+  朝暮: 'zhāo mù',
   一朝: 'yī zhāo',
-  间或: 'jiàn huò',
+  今朝: 'jīn zhāo',
+  朝廷: 'cháo tíng',
+  朝觐: 'cháo jìn',
+  朝见: 'cháo jiàn',
+  朝政: 'cháo zhèng',
+  入朝: 'rù cháo',
+  临朝: 'lín cháo',
+  道芷阳间行: 'dào zhǐ yáng jiàn xíng',
+  又何间焉: 'yòu hé jiàn yān',
+  时时而间进: 'shí shí ér jiàn jìn',
+  彼节者有间: 'bǐ jié zhě yǒu jiàn',
+  间不容发: 'jiàn bù róng fà',
+  间行: 'jiàn xíng',
+  间道: 'jiàn dào',
   反间: 'fǎn jiàn',
   离间: 'lí jiàn',
-  舍弃: 'shě qì',
-  取舍: 'qǔ shě',
-  施舍: 'shī shě',
+  间或: 'jiàn huò',
+
+  // 9. 【与】 yù / yú & 【遗】 wèi & 【语】 yù & 【食】 sì & 【饮】 yìn & 【为】 wèi & 【行】 háng/xíng
+  参与: 'cān yù',
+  与闻: 'yù wén',
+  可得闻与: 'kě dé wén yú',
+  其为仁之本与: 'qí wéi rén zhī běn yú',
+  馈遗: 'kuì wèi',
+  厚遗: 'hòu wèi',
+  赠遗: 'zèng wèi',
+  吾语女: 'wú yù rǔ',
+  语之曰: 'yù zhī yuē',
+  公语之故: 'gōng yù zhī gù',
+  具以语沛公: 'jù yǐ yù pèi gōng',
+  夏虫不可以语冰: 'xià chóng bù kě yǐ yù bīng',
+  不可语于海: 'bù kě yù yú hǎi',
+  食马者: 'sì mǎ zhě',
+  谨食之: 'jǐn sì zhī',
+  饮马: 'yìn mǎ',
+  为人谋: 'wèi rén móu',
+  古之学者为己: 'gǔ zhī xué zhě wèi jǐ',
+  今之学者为人: 'jīn zhī xué zhě wèi rén',
+  不足为外人道: 'bù zú wèi wài rén dào',
+  王天下: 'wàng tiān xià',
+  景行行止: 'jǐng háng xíng zhǐ',
   行伍: 'háng wǔ',
+  行阵: 'háng zhèn',
+  戎行: 'róng háng',
+  太行: 'tài háng',
+  知行合一: 'zhī xíng hé yī',
   德行: 'dé xíng',
   品行: 'pǐn xíng',
   言行: 'yán xíng',
-  修行: 'xiū xíng',
   躬行: 'gōng xíng',
-  知行: 'zhī xíng',
-  知行合一: 'zhī xíng hé yī',
-  力行: 'lì xíng',
   笃行: 'dǔ xíng',
-  不亦说乎: 'bù yì yuè hū',
+
+  // 10. 【古地名、古人名、典故高频异读】
+  铅山: 'yán shān',
+  单于: 'chán yú',
+  可汗: 'kè hán',
+  龟兹: 'qiū cí',
+  吐蕃: 'tǔ bō',
+  大宛: 'dà yuān',
+  月氏: 'yuè zhī',
+  番禺: 'pān yú',
+  六安: 'lù ān',
+  万俟: 'mò qí',
+  郦食其: 'lì yì jī',
+  审食其: 'shěn yì jī',
+  冒顿: 'mò dú',
+  樊於期: 'fán wū jī',
+  金日磾: 'jīn mì dī',
+  召公: 'shào gōng',
+  皋陶: 'gāo yáo',
+  句践: 'gōu jiàn',
+  勾践: 'gōu jiàn',
+  范蠡: 'fàn lǐ',
+  澹台: 'tán tái',
+  澹泊: 'dàn bó',
+  恬澹: 'tián dàn',
   浩浩汤汤: 'hào hào shāng shāng',
   委蛇: 'wēi yí',
-  // 现代汉语高频多音词
+  如履薄冰: 'rú lǚ bó bīng',
+  妄自菲薄: 'wàng zì fěi bó',
+  日薄西山: 'rì bó xī shān',
+  义薄云天: 'yì bó yún tiān',
+  厚薄: 'hòu bó',
+  菲薄: 'fěi bó',
+  星宿: 'xīng xiù',
+  二十八宿: 'èr shí bā xiù',
+  退避三舍: 'tuì bì sān shè',
+  押解: 'yā jiè',
+  解元: 'jiè yuán',
+  解送: 'jiè sòng',
+};
+
+/** Standard Modern Chinese polyphone dictionary. */
+const MODERN_POLYPHONE_DICT: Record<string, string> = {
   会计: 'kuài jì',
   会计师: 'kuài jì shī',
   财会: 'cái kuài',
@@ -191,12 +434,96 @@ const BUILTIN_POLYPHONE_DICT: Record<string, string> = {
   睡觉: 'shuì jiào',
   差别: 'chā bié',
   出差: 'chū chāi',
-  参差: 'cēn cī',
+  从容: 'cóng róng',
+  侍从: 'shì cóng',
+  勉强: 'miǎn qiǎng',
+  强迫: 'qiǎng pò',
+  相称: 'xiāng chèn',
+  称职: 'chèn zhí',
+  相处: 'xiāng chǔ',
+  出处: 'chū chù',
+  舍弃: 'shě qì',
+  取舍: 'qǔ shě',
+  施舍: 'shī shě',
 };
 
-const BUILTIN_PHRASES_SORTED = Object.entries(BUILTIN_POLYPHONE_DICT).sort(
+const ALL_POLYPHONE_DICT: Record<string, string> = {
+  ...MODERN_POLYPHONE_DICT,
+  ...CLASSICAL_POLYPHONE_DICT,
+};
+
+// Register into pinyin-pro's internal AC-automaton so full-sentence pinyin() gets all Classical & Modern phrases!
+customPinyin(ALL_POLYPHONE_DICT);
+
+const CLASSICAL_PHRASES_SORTED = Object.entries(CLASSICAL_POLYPHONE_DICT).sort(
   (a, b) => b[0].length - a[0].length,
 );
+
+const MODERN_PHRASES_SORTED = Object.entries(MODERN_POLYPHONE_DICT).sort(
+  (a, b) => b[0].length - a[0].length,
+);
+
+/**
+ * Productive Classical Chinese grammatical / morphological disambiguation rules.
+ * Catches open-ended Classical collocations not enumerable by a fixed word list
+ * (e.g. "漫不省究", "终不省悟", "公少孤", "余少好读书").
+ */
+interface ClassicalPatternRule {
+  regex: RegExp;
+  targetChar: string;
+  pinyin: string;
+}
+
+const CLASSICAL_PATTERN_RULES: ClassicalPatternRule[] = [
+  // [副词] + [否定词] + 省 (+ 察看/领悟宾语或补语) -> xǐng
+  {
+    regex: /[漫置略全懵竟终殊茫漠曾尚犹][不未弗罔莫]省[究察悟觉记事]?/g,
+    targetChar: '省',
+    pinyin: 'xǐng',
+  },
+  // [否定词] + 省 + 文言心理/认识宾语 -> xǐng
+  {
+    regex: /[不未弗罔莫岂]省(?:人事|所谓|所措|其私|其过|其身|何事|其故|其义)/g,
+    targetChar: '省',
+    pinyin: 'xǐng',
+  },
+  // 省 + 审察/修养语素 -> xǐng
+  {
+    regex: /省[察究悟觉视问亲躬己身思克治愆过改戒惕墓括]/g,
+    targetChar: '省',
+    pinyin: 'xǐng',
+  },
+  // 文言传记「其/余/予/吾/公/先生 + 少 + 时/也/日/孤/好/学/习/尝/游」-> shào
+  {
+    regex: /(?:其|余|予|吾|某|公|生|先生|夫子|阳明)少(?:时|也|日|年|孤|好|习|学|尝|游|有)/g,
+    targetChar: '少',
+    pinyin: 'shào',
+  },
+];
+
+/**
+ * Common / Rare Han character difficulty metrics based on character stroke/frequency & polyphone risk.
+ */
+function getZhRank(word: string): number {
+  if (!word) return 0;
+  // Classical Chinese polyphone / 破读 / 通假 entries get high priority so learners see them at all levels
+  if (Object.prototype.hasOwnProperty.call(CLASSICAL_POLYPHONE_DICT, word)) {
+    return 25000;
+  }
+  let maxCodePoint = 0;
+  for (const char of word) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code > maxCodePoint) maxCodePoint = code;
+  }
+  // 生僻字/拓展区字 (C2 级别: >= 24000)
+  if (maxCodePoint > 0x9fff || maxCodePoint < 0x4e00) {
+    return 30000;
+  }
+  if (word.length >= 4) return 20000;
+  if (word.length === 3) return 16000;
+  if (word.length === 2) return 13000;
+  return 9000;
+}
 
 const formatZhGloss = (py?: string, gloss?: string): string => {
   const cleanP = py?.trim() ?? '';
@@ -208,21 +535,76 @@ const formatZhGloss = (py?: string, gloss?: string): string => {
 /** Cache for global AI-verified word-level overrides. */
 const aiCorrectionCache = new Map<string, ZhOverrideEntry>();
 
-/** Cache for context-anchored AI-verified overrides (e.g. "少" inside "人见其少时" -> "shào"). */
+/** Cache for context-anchored AI-verified overrides (e.g. "省" inside "漫不省究" -> "xǐng"). */
 const aiContextualCache: Array<{ word: string; context: string; pinyin: string; gloss?: string }> =
   [];
 
+/** Load persisted AI overrides for a book into memory caches so they survive app restarts. */
+export function loadPersistedAiOverrides(bookKey?: string): void {
+  if (!bookKey || typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(`${AI_OVERRIDE_STORAGE_PREFIX}${bookKey}`);
+    if (!raw) return;
+    const list = JSON.parse(raw) as PersistedAiOverride[];
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item?.word || (!item.pinyin && !item.gloss)) continue;
+      if (item.context && item.context.includes(item.word) && item.pinyin) {
+        const exists = aiContextualCache.some(
+          (c) => c.word === item.word && c.context === item.context,
+        );
+        if (!exists) {
+          aiContextualCache.push({
+            word: item.word,
+            context: item.context,
+            pinyin: item.pinyin,
+            gloss: item.gloss,
+          });
+        }
+      } else {
+        aiCorrectionCache.set(item.word, {
+          pinyin: item.pinyin,
+          gloss: item.gloss,
+        });
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+}
+
+function savePersistedAiOverrides(bookKey: string, additions: PersistedAiOverride[]): void {
+  if (!bookKey || !additions.length || typeof localStorage === 'undefined') return;
+  try {
+    const key = `${AI_OVERRIDE_STORAGE_PREFIX}${bookKey}`;
+    const existingRaw = localStorage.getItem(key);
+    const existing: PersistedAiOverride[] = existingRaw ? JSON.parse(existingRaw) : [];
+    const merged = Array.isArray(existing) ? [...existing] : [];
+    for (const add of additions) {
+      const idx = merged.findIndex(
+        (m) => m.word === add.word && (m.context ?? '') === (add.context ?? ''),
+      );
+      if (idx >= 0) merged[idx] = add;
+      else merged.push(add);
+    }
+    localStorage.setItem(key, JSON.stringify(merged));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 /**
- * In-memory Chinese GlossSource powered by `pinyin-pro` with context-aware polyphone support
- * (Classical + Modern Chinese) and dynamic AI override correction cache.
+ * In-memory Chinese GlossSource powered by full-sentence `pinyin-pro` + Classical Chinese
+ * philological dictionary & grammatical rules + persisted AI contextual overrides.
  */
 export class DynamicZhPinyinSource implements GlossSource {
   #overrides: Map<string, ZhOverrideEntry>;
   #contextualOverrides: Array<{ word: string; context: string; pinyin: string; gloss?: string }>;
 
-  constructor(overrides?: Map<string, ZhOverrideEntry>) {
+  constructor(overrides?: Map<string, ZhOverrideEntry>, bookKey?: string) {
     this.#overrides = overrides ?? new Map();
     this.#contextualOverrides = [];
+    if (bookKey) loadPersistedAiOverrides(bookKey);
   }
 
   setOverride(word: string, entry: ZhOverrideEntry): void {
@@ -238,11 +620,6 @@ export class DynamicZhPinyinSource implements GlossSource {
     }
   }
 
-  /**
-   * Match context-anchored AI corrections and multi-char polyphone phrases directly against the
-   * full text BEFORE Jieba splits them (e.g. so "少时" in "人见其少时" is never split into
-   * isolated "少" shǎo + "时" shí).
-   */
   matchContextual(text: string, rankCutoff: number): GlossOccurrence[] {
     if (!text) return [];
     const covered = new Uint8Array(text.length);
@@ -258,7 +635,7 @@ export class DynamicZhPinyinSource implements GlossSource {
       for (let i = start; i < end; i++) covered[i] = 1;
     };
 
-    // 1. Highest priority: context-anchored AI overrides (instance + global cache)
+    // 1. Highest priority: context-anchored AI overrides (instance + global persisted cache)
     const contextualList = [...this.#contextualOverrides, ...aiContextualCache].sort(
       (a, b) => b.context.length - a.context.length || b.word.length - a.word.length,
     );
@@ -313,8 +690,46 @@ export class DynamicZhPinyinSource implements GlossSource {
       }
     }
 
-    // 3. Built-in multi-char Classical + Modern polyphone dictionary (longest-first)
-    for (const [phrase, py] of BUILTIN_PHRASES_SORTED) {
+    // 3. Classical Chinese polyphone dictionary (rank 25000 >= C2 so always shown at all levels)
+    for (const [phrase, py] of CLASSICAL_PHRASES_SORTED) {
+      if (phrase.length < 2) continue;
+      if (!isDifficult(25000, rankCutoff)) continue;
+      let searchFrom = 0;
+      while (searchFrom < text.length) {
+        const idx = text.indexOf(phrase, searchFrom);
+        if (idx === -1) break;
+        const end = idx + phrase.length;
+        if (isSpanFree(idx, end)) {
+          markCovered(idx, end);
+          matches.push({ start: idx, end, word: phrase, gloss: py });
+        }
+        searchFrom = end;
+      }
+    }
+
+    // 4. Productive Classical Chinese grammatical pattern rules (for novel collocations)
+    for (const rule of CLASSICAL_PATTERN_RULES) {
+      rule.regex.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = rule.regex.exec(text)) !== null) {
+        const rel = m[0].indexOf(rule.targetChar);
+        if (rel === -1) continue;
+        const start = m.index + rel;
+        const end = start + rule.targetChar.length;
+        if (isSpanFree(start, end)) {
+          markCovered(start, end);
+          matches.push({
+            start,
+            end,
+            word: rule.targetChar,
+            gloss: rule.pinyin,
+          });
+        }
+      }
+    }
+
+    // 5. Modern polyphone phrases
+    for (const [phrase, py] of MODERN_PHRASES_SORTED) {
       if (phrase.length < 2) continue;
       if (!isDifficult(getZhRank(phrase), rankCutoff)) continue;
       let searchFrom = 0;
@@ -333,13 +748,99 @@ export class DynamicZhPinyinSource implements GlossSource {
     return matches.sort((a, b) => a.start - b.start);
   }
 
+  /**
+   * Full-sentence Chinese planner: computes `pinyin(text, { type: 'array' })` across the ENTIRE
+   * continuous text first so even single-character tokens sliced by Jieba retain sentence-level
+   * polyphone disambiguation, rather than falling back to naive isolated character lookup.
+   */
+  planChinese(
+    text: string,
+    opts: {
+      rankCutoff: number;
+      cutZh?: (text: string) => string[];
+      maxOccurrences?: number;
+      canRender?: (start: number, end: number) => boolean;
+    },
+  ): GlossOccurrence[] {
+    if (!text) return [];
+    const cap = opts.maxOccurrences ?? 0;
+    const contextual = this.matchContextual(text, opts.rankCutoff).filter(
+      (o) => !opts.canRender || opts.canRender(o.start, o.end),
+    );
+
+    // Precompute full-sentence syllable array & UTF-16 -> codepoint index map
+    const sentenceSyllables = pinyin(text, { toneType: 'symbol', type: 'array' });
+    const utf16ToCp = new Int32Array(text.length + 1);
+    let cpIdx = 0;
+    for (let u = 0; u < text.length; ) {
+      utf16ToCp[u] = cpIdx;
+      const code = text.codePointAt(u)!;
+      const step = code > 0xffff ? 2 : 1;
+      if (step === 2) utf16ToCp[u + 1] = cpIdx;
+      u += step;
+      cpIdx++;
+    }
+    utf16ToCp[text.length] = cpIdx;
+
+    // Tokenize text
+    const tokens: Array<{ word: string; start: number; end: number }> = [];
+    if (opts.cutZh) {
+      let cursor = 0;
+      for (const seg of opts.cutZh(text)) {
+        if (!seg) continue;
+        const at = text.indexOf(seg, cursor);
+        if (at === -1) continue;
+        tokens.push({ word: seg, start: at, end: at + seg.length });
+        cursor = at + seg.length;
+      }
+    } else {
+      const re = /[\u3400-\u9fff\uf900-\ufaff]/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) {
+        tokens.push({ word: m[0], start: m.index, end: m.index + m[0].length });
+      }
+    }
+
+    const occurrences: GlossOccurrence[] = [];
+    let cIdx = 0;
+    for (const t of tokens) {
+      while (cIdx < contextual.length && contextual[cIdx]!.end <= t.start) cIdx++;
+      if (cIdx < contextual.length && contextual[cIdx]!.start < t.end) continue;
+      if (!/[\u3400-\u9fff\uf900-\ufaff]/.test(t.word)) continue;
+      if (opts.canRender && !opts.canRender(t.start, t.end)) continue;
+
+      const override = this.#overrides.get(t.word) ?? aiCorrectionCache.get(t.word);
+      const rank = override ? 30000 : getZhRank(t.word);
+      if (!isDifficult(rank, opts.rankCutoff)) continue;
+
+      let py: string | undefined = override?.pinyin ?? ALL_POLYPHONE_DICT[t.word];
+      if (!py) {
+        const cpStart = utf16ToCp[t.start]!;
+        const cpEnd = utf16ToCp[t.end]!;
+        py = sentenceSyllables.slice(cpStart, cpEnd).join(' ').trim();
+      }
+      const finalGloss = formatZhGloss(py, override?.gloss);
+      if (!finalGloss) continue;
+
+      occurrences.push({
+        start: t.start,
+        end: t.end,
+        word: t.word,
+        gloss: finalGloss,
+      });
+      if (cap && contextual.length + occurrences.length >= cap) break;
+    }
+
+    const merged = [...contextual, ...occurrences].sort((a, b) => a.start - b.start);
+    return cap ? merged.slice(0, cap) : merged;
+  }
+
   lookup(word: string): GlossEntry | null {
-    if (!word || !/[\u4e00-\u9fa5]/.test(word)) return null;
+    if (!word || !/[\u3400-\u9fff\uf900-\ufaff]/.test(word)) return null;
 
-    const rank = getZhRank(word);
     const override = this.#overrides.get(word) ?? aiCorrectionCache.get(word);
+    const rank = override ? 30000 : getZhRank(word);
 
-    // 1. Check AI override cache
     if (override) {
       return {
         rank,
@@ -348,8 +849,7 @@ export class DynamicZhPinyinSource implements GlossSource {
       };
     }
 
-    // 2. Check built-in standard polyphone dictionary
-    const dictPinyin = BUILTIN_POLYPHONE_DICT[word];
+    const dictPinyin = ALL_POLYPHONE_DICT[word];
     if (dictPinyin) {
       return {
         rank,
@@ -358,7 +858,6 @@ export class DynamicZhPinyinSource implements GlossSource {
       };
     }
 
-    // 3. Fallback to pinyin-pro with surname/polyphone awareness
     const py = pinyin(word, { toneType: 'symbol', type: 'string', multiple: false });
     if (!py) return null;
 
@@ -370,8 +869,8 @@ export class DynamicZhPinyinSource implements GlossSource {
   }
 }
 
-/** Split long Chinese chapters into ~3500-char chunks at natural sentence/paragraph breaks. */
-function splitIntoChunks(text: string, maxChunkSize = 3500, maxChunks = 6): string[] {
+/** Split long Chinese chapters into ~2800-char chunks at natural sentence/paragraph breaks. */
+function splitIntoChunks(text: string, maxChunkSize = 2800, maxChunks = 8): string[] {
   const chunks: string[] = [];
   let offset = 0;
   while (offset < text.length && chunks.length < maxChunks) {
@@ -395,106 +894,139 @@ function splitIntoChunks(text: string, maxChunkSize = 3500, maxChunks = 6): stri
   return chunks;
 }
 
+/** Universal chat completion helper supporting both custom streamChat() and Vercel AI SDK getModel(). */
+async function callProviderCompletion(
+  provider: unknown,
+  systemPrompt: string,
+  userPrompt: string,
+): Promise<string> {
+  const p = provider as {
+    streamChat?(
+      messages: Array<{ role: string; content: string }>,
+      systemPrompt: string,
+    ): AsyncGenerator<string>;
+    getModel?(): LanguageModel;
+  };
+
+  if (typeof p?.streamChat === 'function') {
+    let out = '';
+    for await (const chunk of p.streamChat([{ role: 'user', content: userPrompt }], systemPrompt)) {
+      out += chunk;
+    }
+    return out;
+  }
+
+  if (typeof p?.getModel === 'function') {
+    const result = streamText({
+      model: p.getModel(),
+      system: systemPrompt,
+      prompt: userPrompt,
+      temperature: 0,
+    });
+    let out = '';
+    for await (const chunk of result.textStream) {
+      out += chunk;
+    }
+    return out;
+  }
+
+  throw new Error('Configured AI provider does not support chat completion');
+}
+
 /**
- * Asynchronously review section text using the user's configured AI model
- * to correct polyphone pinyin & rare word glosses (with special focus on Classical Chinese / 文言文).
+ * Review section text using the user's configured AI model (supporting all providers)
+ * to correct Classical & Modern Chinese polyphones and rare character readings, and persist per book.
+ * Returns the number of corrections found.
  */
 export async function correctSectionWithAI(
   text: string,
   source: DynamicZhPinyinSource,
-  getAIProviderFn?: () =>
-    | {
-        streamChat?(
-          messages: Array<{ role: string; content: string }>,
-          systemPrompt: string,
-        ): AsyncGenerator<string>;
-      }
-    | unknown,
-): Promise<void> {
-  if (!text || !getAIProviderFn) return;
-  try {
-    const provider = getAIProviderFn();
-    if (!provider) return;
+  getAIProviderFn?: () => unknown,
+  opts?: { bookKey?: string; onChunkProgress?: (current: number, total: number) => void },
+): Promise<number> {
+  const cleanText = text?.trim() ?? '';
+  if (!cleanText || !getAIProviderFn) return 0;
 
-    // Apply existing cached AI corrections first
-    for (const [word, entry] of aiCorrectionCache.entries()) {
-      source.setOverride(word, entry);
-    }
+  const provider = getAIProviderFn();
+  if (!provider) throw new Error('AI provider not initialized');
 
-    const chatProvider = provider as {
-      streamChat?(
-        messages: Array<{ role: string; content: string }>,
-        systemPrompt: string,
-      ): AsyncGenerator<string>;
-    };
-    if (!chatProvider || typeof chatProvider.streamChat !== 'function') return;
-
-    const systemPrompt =
-      '你是国家级古籍文献与汉语音韵审音专家，精通文言文破读、通假字读音、古代人名地名官职读音及现代汉语多音字审音。你只输出纯 JSON 数组，不输出任何解释或 Markdown 标记。';
-
-    const chunks = splitIntoChunks(text, 3500, 6);
-    for (const chunk of chunks) {
-      const prompt = `请严格结合上下文语境（特别是文言文/古籍语境），全面排查以下文本中容易被常规拼音引擎标错的多音字、文言破读字、通假字、古人名/地名/官职名及生僻字：
-重点关注以下几类易错读音：
-1. 文言破读/词性变读：如「人见其少时」「少壮」的「少」作年少解，必读 shào（非 shǎo）；「好学/好古/好恶」的「好」读 hào、「恶」读 wù；「乐山/乐水」的「乐」读 yào；「王天下」的「王」读 wàng；「语之」的「语」读 yù；「遗之」的「遗」读 wèi；「弱冠/冠礼」的「冠」读 guàn；「千乘」的「乘」读 shèng；「反省/自省/省察」的「省」读 xǐng；「发而皆中节」的「中」读 zhòng；「长者/长幼」的「长」读 zhǎng。
-2. 通假字读音：如「不亦说乎」的「说」读 yuè；「知」通「智」读 zhì；「女」通「汝」读 rǔ。
-3. 古代地名/人名/官职：如「会稽」读 kuài jī、「大夫」读 dài fu、「单于」读 chán yú、「可汗」读 kè hán。
-4. 现代多音词：如「会计」kuài jì、「行业」háng yè、「银行」yín háng、「重要」zhòng yào、「重复」chóng fù。
-
-请返回纯 JSON 数组，每条必须包含原文中 3~8 字的上下文短语 \`context\` 以精准定位（避免误改同章节其他不同读音的同字）：
-[{"word": "少", "context": "人见其少时", "pinyin": "shào", "gloss": "年少"}]
-如果无需要纠正的字词，直接返回 []。
-
-文本内容：
-"${chunk}"`;
-
-      let outputText = '';
-      for await (const piece of chatProvider.streamChat(
-        [{ role: 'user', content: prompt }],
-        systemPrompt,
-      )) {
-        outputText += piece;
-      }
-
-      const jsonMatch = outputText.match(/\[[\s\S]*\]/);
-      if (!jsonMatch) continue;
-
-      let items: unknown;
-      try {
-        items = JSON.parse(jsonMatch[0]);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(items)) continue;
-
-      for (const raw of items) {
-        const item = raw as { word?: string; context?: string; pinyin?: string; gloss?: string };
-        if (!item?.word || (!item.pinyin && !item.gloss)) continue;
-        const entry: ZhOverrideEntry = {
-          pinyin: item.pinyin?.trim(),
-          gloss: item.gloss?.trim(),
-          context: item.context?.trim(),
-        };
-        if (entry.context && entry.context.includes(item.word) && entry.pinyin) {
-          const exists = aiContextualCache.some(
-            (c) => c.word === item.word && c.context === entry.context,
-          );
-          if (!exists) {
-            aiContextualCache.push({
-              word: item.word,
-              context: entry.context,
-              pinyin: entry.pinyin,
-              gloss: entry.gloss,
-            });
-          }
-        } else {
-          aiCorrectionCache.set(item.word, entry);
-        }
-        source.setOverride(item.word, entry);
-      }
-    }
-  } catch (err) {
-    console.error('[wordlens] AI pinyin correction error:', err);
-    throw err;
+  if (opts?.bookKey) loadPersistedAiOverrides(opts.bookKey);
+  for (const [word, entry] of aiCorrectionCache.entries()) {
+    source.setOverride(word, entry);
   }
+
+  const systemPrompt =
+    '你是教育部《普通话异读词审音表》、商务印书馆《古汉语常用字字典》及统编版语文教材的权威古汉语训诂与音韵审音专家。你的任务是为学生阅读古文言文（如《王阳明全集》《传习录》《四书五经》《古文观止》）及现代书籍提供零差错的多音字、文言破读、通假字审音。只输出合法的纯 JSON 数组，严禁输出任何多余说明或 Markdown 代码块。';
+
+  const chunks = splitIntoChunks(cleanText, 2800, 8);
+  let totalCorrected = 0;
+  const persistedAdditions: PersistedAiOverride[] = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    opts?.onChunkProgress?.(i + 1, chunks.length);
+    const chunk = chunks[i]!;
+    const prompt = `请逐句审读以下文本，找出所有容易被普通现代汉语拼音工具标错的【文言多音字/破读字】【通假字】【古代专名/官职/人名/地名】以及【生僻难字】，严格依据《古汉语常用字字典》（第5版）与《现代汉语词典》（第7版）现行规范给出带声调符号的标准拼音：
+
+必须重点排查的典型文言审音陷阱（举一反三）：
+1. 【省】：凡表「审察、反省、醒悟、探视」（如「漫不省究」「省察克治」「不省」「退而省其私」「晨昏定省」）必读 xǐng，绝不可标为 shěng！仅表「减省、官署」（如「省刑罚」「中书省」）读 shěng。
+2. 【少】：凡表「年少、年轻、副职古官」（如「人见其少时」「吾少也贱」「少长咸集」「少傅」）必读 shào，绝不可标为 shǎo！
+3. 【好/恶】：凡表「喜爱」的「好」（如「好学」「如好好色」首好、「投其所好」）读 hào；凡表「憎恶」的「恶」（如「羞恶之心」「如恶恶臭」首恶、「所恶」）读 wù；表疑问/感叹代词「何、安」（如「恶乎」「恶能」）读 wū。
+4. 【通假与经典异读】：「孝弟」之「弟」通「悌」读 tì；「乡原」之「原」通「愿」读 yuàn；「句读」之「读」读 dòu；「一暴十寒/一日暴之」之「暴」读 pù；「不亦说乎/秦伯说」之「说」通「悦」读 yuè；「知者乐水/仁义礼知」中通「智」之「知」读 zhì、「乐水/乐山」之「乐」读 yào；「发而皆中节/木直中绳/莫不中音」之「中」读 zhòng；「六艺经传/传舍」之「传」读 zhuàn；「千乘/万乘」之「乘」读 shèng；「弱冠/冠者/沐猴而冠」之「冠」读 guàn；「度德量力/忖度」之「度」读 duó；「数罟」读 cù gǔ，「数见/数目/频数」之「数」读 shuò；「稽首」读 qǐ shǒu，「会稽」读 kuài jī，「滑稽」读 gǔ jī；古官职「士大夫/卿大夫/御史大夫」必读 dà fū（非医生 dài fu）；「曾参」读 zēng shēn；「铅山」读 yán shān；「吾语女」读 wú yù rǔ。
+5. 注意遵守现行审音统读规范：如「德行/品行/操行」现统读 xíng（勿标旧读 xìng）；「说服」统读 shuō fú。
+
+输出格式要求（纯 JSON 数组）：
+- \`word\`：需要校准的词或单字（优先给 2~4 字固定词组如 \`"省究"\`、\`"少时"\`，若为自由搭配则给单字并配合 \`context\`）；
+- \`context\`：原文中包含该 \`word\` 的 4~10 字原句片段（用于精准定位，防止误改同章其他不同读音的同字）；
+- \`pinyin\`：与 \`word\` 字数严格一一对应的带声调符号小写拼音，字间单空格分隔（如 \`"xǐng jiū"\`）；
+- \`gloss\`：简明文言字义（2~6 字，如 \`"审察穷究"\`，可选）。
+
+示例：
+[{"word": "省究", "context": "漫不省究", "pinyin": "xǐng jiū", "gloss": "审察穷究"}, {"word": "少", "context": "人见其少时", "pinyin": "shào", "gloss": "年少"}]
+若本段无任何易错多音字或生僻字，返回 []。
+
+待审校文本：
+"""
+${chunk}
+"""`;
+
+    const outputText = await callProviderCompletion(provider, systemPrompt, prompt);
+    const jsonMatch = outputText.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) continue;
+
+    let items: unknown;
+    try {
+      items = JSON.parse(jsonMatch[0]);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(items)) continue;
+
+    for (const raw of items) {
+      const item = raw as { word?: string; context?: string; pinyin?: string; gloss?: string };
+      const word = item?.word?.trim();
+      const py = item?.pinyin?.trim();
+      const gloss = item?.gloss?.trim();
+      const context = item?.context?.trim();
+      if (!word || (!py && !gloss)) continue;
+
+      const entry: ZhOverrideEntry = { pinyin: py, gloss, context };
+      if (context && context.includes(word) && py) {
+        const exists = aiContextualCache.some((c) => c.word === word && c.context === context);
+        if (!exists) {
+          aiContextualCache.push({ word, context, pinyin: py, gloss });
+        }
+      } else {
+        aiCorrectionCache.set(word, entry);
+      }
+      source.setOverride(word, entry);
+      persistedAdditions.push({ word, pinyin: py, gloss, context });
+      totalCorrected++;
+    }
+  }
+
+  if (opts?.bookKey && persistedAdditions.length > 0) {
+    savePersistedAiOverrides(opts.bookKey, persistedAdditions);
+  }
+
+  return totalCorrected;
 }

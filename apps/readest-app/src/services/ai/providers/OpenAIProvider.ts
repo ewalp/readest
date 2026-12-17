@@ -51,11 +51,10 @@ export class OpenAIProvider implements AIProvider {
     systemPrompt: string,
     abortSignal?: AbortSignal,
   ): AsyncGenerator<string> {
-    const url = this.effectiveBaseURL
-      .replace(/\/responses$/, '/chat/completions')
-      .endsWith('/chat/completions')
-      ? this.effectiveBaseURL
-      : this.effectiveBaseURL.replace(/\/+$/, '') + '/chat/completions';
+    const normalizedBase = this.effectiveBaseURL.replace(/\/responses$/, '/chat/completions');
+    const url = normalizedBase.endsWith('/chat/completions')
+      ? normalizedBase
+      : normalizedBase.replace(/\/+$/, '') + '/chat/completions';
 
     console.log('[OpenAIProvider] streamChat to:', url);
 

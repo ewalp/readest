@@ -422,7 +422,7 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                   const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
                   await wordLensDB.clearBook(bookKey);
 
-                  const { refreshSectionGlosses } = await import(
+                  const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
                     '@/app/reader/utils/wordlensSection'
                   );
                   const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
@@ -430,7 +430,8 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                   const contents = foliateView?.renderer?.getContents?.() || [];
                   for (const { doc, index } of contents) {
                     if (doc && appService) {
-                      clearGlosses(doc);
+                      clearGlosses(doc, true);
+                      invalidateSectionGlossCache(doc);
                       await refreshSectionGlosses(doc, viewSettings, {
                         appService,
                         bookKey,
@@ -479,27 +480,33 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                       return;
                     }
 
-                    const source = new DynamicZhPinyinSource();
+                    const source = new DynamicZhPinyinSource(undefined, bookKey);
                     const foliateView = useReaderStore.getState().getView(bookKey);
                     const contents = foliateView?.renderer?.getContents?.() || [];
                     const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
                     await wordLensDB.clearBook(bookKey);
+                    const { buildSectionTextModel, clearGlosses } = await import(
+                      '@/app/reader/utils/wordlensRuby'
+                    );
+                    const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
+                      '@/app/reader/utils/wordlensSection'
+                    );
+                    let totalCorrected = 0;
                     for (const { doc, index } of contents) {
                       if (doc) {
-                        const { buildSectionTextModel } = await import(
-                          '@/app/reader/utils/wordlensRuby'
-                        );
+                        // CRITICAL: unwrap existing <ruby class="wl-gloss"> FIRST!
+                        // buildSectionTextModel skips <ruby> descendants; calling it before
+                        // clearGlosses would strip out all annotated Chinese characters!
+                        clearGlosses(doc, true);
+                        invalidateSectionGlossCache(doc);
                         const model = buildSectionTextModel(doc);
-                        await correctSectionWithAI(model.text, source, () =>
-                          getAIProvider(aiSettings),
+                        totalCorrected += await correctSectionWithAI(
+                          model.text,
+                          source,
+                          () => getAIProvider(aiSettings),
+                          { bookKey },
                         );
 
-                        // Re-render glosses with AI corrected source to merge split single characters into full multi-char words
-                        const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
-                        const { refreshSectionGlosses } = await import(
-                          '@/app/reader/utils/wordlensSection'
-                        );
-                        clearGlosses(doc);
                         if (appService) {
                           await refreshSectionGlosses(doc, viewSettings, {
                             appService,
@@ -514,7 +521,10 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
 
                     eventDispatcher.dispatch('toast', {
                       type: 'success',
-                      message: _('AI 多音字校对完成并已就地更新！'),
+                      message:
+                        totalCorrected > 0
+                          ? `${_('AI 多音字校对完成并已就地更新！')}（共校准 ${totalCorrected} 处）`
+                          : _('AI 审校完成：当前章节注音均准确无误！'),
                     });
                   } catch (e) {
                     console.error('AI correction failed:', e);

@@ -151,8 +151,16 @@ export const planGlosses = (
 ): GlossOccurrence[] => {
   if (!text) return [];
   const cap = opts.maxOccurrences ?? DEFAULT_CAP;
-  // Chinese: match context-anchored AI overrides & multi-char polyphone phrases FIRST before Jieba splits them
+  // Chinese: delegate to full-sentence contextual planner when available, else phrase+token lookup
   if (opts.sourceLang === 'zh') {
+    if (source.planChinese) {
+      return source.planChinese(text, {
+        rankCutoff: opts.rankCutoff,
+        cutZh: opts.cutZh,
+        maxOccurrences: cap,
+        canRender: opts.canRender,
+      });
+    }
     const contextual = source.matchContextual?.(text, opts.rankCutoff) ?? [];
     const tokens = tokenizeChinese(text, opts.cutZh);
     const occurrences: GlossOccurrence[] = [];

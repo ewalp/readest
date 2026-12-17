@@ -78,6 +78,10 @@ const NO_PACK: GlossSource = { lookup: () => null };
 const refreshGen = new WeakMap<Document, number>();
 const appliedLevelMap = new WeakMap<Document, number>();
 
+export const invalidateSectionGlossCache = (doc?: Document): void => {
+  if (doc) appliedLevelMap.delete(doc);
+};
+
 /** Detect whether a document's text is predominantly Chinese (handles EPUBs with missing/wrong dc:language metadata like 'en' or 'und'). */
 const isPredominantlyChinese = (doc: Document): boolean => {
   const sample = (doc.body ?? doc.documentElement)?.textContent?.replace(/\s+/g, '').slice(0, 500) ?? '';
@@ -171,7 +175,7 @@ export const refreshSectionGlosses = async (
     if (refreshGen.get(doc) !== myGen) return; // a newer refresh superseded us
     if (!index && source === 'zh') {
       const { DynamicZhPinyinSource } = await import('@/services/wordlens/zhPinyinSource');
-      index = new DynamicZhPinyinSource();
+      index = new DynamicZhPinyinSource(undefined, ctx.bookKey);
     }
     // Without a pack, only Learning words with a saved hint can be drawn.
     if (!index && !ctx.vocabulary?.learning.size) return;

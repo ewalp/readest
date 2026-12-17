@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { planGlosses } from '@/services/wordlens/planner';
 import { GlossIndex } from '@/services/wordlens/glossIndex';
-import { DynamicZhPinyinSource } from '@/services/wordlens/zhPinyinSource';
+import {
+  CLASSICAL_POLYPHONE_DICT,
+  DynamicZhPinyinSource,
+  correctSectionWithAI,
+} from '@/services/wordlens/zhPinyinSource';
+import { applyGlosses, buildSectionTextModel, clearGlosses } from '@/app/reader/utils/wordlensRuby';
 import { getRankCutoff } from '@/services/wordlens/difficulty';
 import type { GlossSource, GlossEntry, GlossIndexData } from '@/services/wordlens/types';
 import zhEnFixture from '../../fixtures/wordlens/zh-en.fixture.json';
@@ -153,29 +158,103 @@ describe('planGlosses against a zh-en fixture', () => {
 });
 
 describe('Classical Chinese (文言文) polyphone & contextual AI overrides', () => {
-  it('annotates 少时 in 人见其少时 as shào shí even when Jieba splits 少 and 时', () => {
-    const src = new DynamicZhPinyinSource();
-    const occ = planGlosses('人见其少时', src, {
-      sourceLang: 'zh',
-      rankCutoff: getRankCutoff('zh', 3),
-      // Simulate Jieba splitting 少时 into separate single characters
-      cutZh: (t) => Array.from(t),
-    });
-    const shaoShi = occ.find((o) => o.word === '少时');
-    expect(shaoShi).toBeDefined();
-    expect(shaoShi?.gloss).toBe('shào shí');
+  it('maintains 1-to-1 character-to-syllable alignment for every CLASSICAL_POLYPHONE_DICT entry', () => {
+    for (const [phrase, py] of Object.entries(CLASSICAL_POLYPHONE_DICT)) {
+      const charCount = Array.from(phrase).length;
+      const syllableCount = py.trim().split(/\s+/).length;
+      expect(syllableCount, `Syllable mismatch for "${phrase}": "${py}"`).toBe(charCount);
+    }
   });
 
-  it('applies context-anchored AI override without polluting other occurrences of the same character', () => {
+  it('annotates 漫不省究 as màn bù xǐng jiū (never shěng) across all CEFR levels, plus novel [副+不+省] collocations', () => {
     const src = new DynamicZhPinyinSource();
-    src.setOverride('少', { context: '人见其少时', pinyin: 'shào', gloss: '年少' });
-    const occ = planGlosses('人见其少时，不知多少。', src, {
+    // Test even at C2 (highest difficulty cutoff = 24000)
+    const occC2 = planGlosses('学者于此漫不省究，终不省记，竟莫省记。', src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 6),
+      cutZh: (t) => Array.from(t),
+    });
+    expect(occC2.find((o) => o.word === '漫不省究')?.gloss).toBe('màn bù xǐng jiū');
+    expect(occC2.find((o) => o.word === '不省')?.gloss).toBe('bù xǐng');
+    // Novel open-ended collocation "竟莫省记" (not in fixed dict) caught by grammatical pattern rule
+    const novelXing = occC2.find((o) => o.word === '省' && o.start > 12);
+    expect(novelXing?.gloss).toBe('xǐng');
+  });
+
+  it('accurately disambiguates core Classical Chinese textbook & 传习录 polyphones', () => {
+    const src = new DynamicZhPinyinSource();
+    const sample =
+      '人见其少时，先生少孤，先生少游。如恶恶臭，如好好色。孝弟也者，其为仁之本与！古之士大夫句读之不知，稽首会稽。';
+    const occ = planGlosses(sample, src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 4),
+      cutZh: (t) => Array.from(t),
+    });
+    const map = new Map(occ.map((o) => [o.word, o.gloss]));
+    expect(map.get('人见其少时')).toBe('rén jiàn qí shào shí');
+    expect(map.get('少孤')).toBe('shào gū');
+    expect(occ.find((o) => o.word === '少' && o.start === sample.indexOf('少游'))?.gloss).toBe(
+      'shào',
+    );
+    expect(map.get('如恶恶臭')).toBe('rú wù è xiù');
+    expect(map.get('如好好色')).toBe('rú hào hǎo sè');
+    expect(map.get('孝弟')).toBe('xiào tì');
+    expect(map.get('其为仁之本与')).toBe('qí wéi rén zhī běn yú');
+    expect(map.get('士大夫')).toBe('shì dà fū');
+    expect(map.get('句读')).toBe('jù dòu');
+    expect(map.get('稽首')).toBe('qǐ shǒu');
+    expect(map.get('会稽')).toBe('kuài jī');
+  });
+
+  it('preserves full-sentence polyphone disambiguation even when Jieba splits words into single characters', () => {
+    const src = new DynamicZhPinyinSource();
+    const occ = planGlosses('长大后他当了银行行长', src, {
       sourceLang: 'zh',
       rankCutoff: getRankCutoff('zh', 1),
       cutZh: (t) => Array.from(t),
     });
-    const firstShao = occ.find((o) => o.start === 3 && o.word === '少');
-    const secondShao = occ.find((o) => o.start === 9 && o.word === '少');
+    expect(occ.find((o) => o.start === 0 && o.word === '长')?.gloss).toBe('zhǎng');
+  });
+
+  it('recovers full Chinese text for AI correction after unwrapping existing <ruby class="wl-gloss"> tags', async () => {
+    const doc = document.implementation.createHTMLDocument('test');
+    doc.body.innerHTML = '<p>人见其少时，漫不省究。</p>';
+    const src = new DynamicZhPinyinSource();
+    const initialModel = buildSectionTextModel(doc);
+    const initialOcc = planGlosses(initialModel.text, src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 1),
+    });
+    applyGlosses(doc, initialModel, initialOcc);
+    expect(doc.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+
+    // Without clearGlosses first, buildSectionTextModel skips <ruby> nodes!
+    // Unwrapping first must restore 100% of the Chinese text for AI review:
+    clearGlosses(doc, true);
+    const cleanModel = buildSectionTextModel(doc);
+    expect(cleanModel.text).toBe('人见其少时，漫不省究。');
+
+    let receivedPrompt = '';
+    const count = await correctSectionWithAI(cleanModel.text, src, () => ({
+      async *streamChat(messages: Array<{ role: string; content: string }>) {
+        receivedPrompt = messages[0]?.content ?? '';
+        yield '[{"word":"省究","context":"漫不省究","pinyin":"xǐng jiū","gloss":"省察穷究"}]';
+      },
+    }));
+    expect(receivedPrompt).toContain('漫不省究');
+    expect(count).toBe(1);
+  });
+
+  it('applies context-anchored AI override without polluting other occurrences of the same character', () => {
+    const src = new DynamicZhPinyinSource();
+    src.setOverride('少', { context: '其少也', pinyin: 'shào', gloss: '年少' });
+    const occ = planGlosses('其少也，不知多少。', src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 1),
+      cutZh: (t) => Array.from(t),
+    });
+    const firstShao = occ.find((o) => o.start === 1 && o.word === '少');
+    const secondShao = occ.find((o) => o.start === 7 && o.word === '少');
     expect(firstShao?.gloss).toBe('shào · 年少');
     expect(secondShao?.gloss).toBe('shǎo');
   });

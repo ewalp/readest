@@ -22,6 +22,16 @@ export interface GlossSource {
   lemma?(word: string): string | null;
   /** Optional context-aware / multi-char phrase matches that take priority over tokenization. */
   matchContextual?(text: string, rankCutoff: number): GlossOccurrence[];
+  /** Optional full-sentence Chinese planner with sentence-level polyphone & classical grammar awareness. */
+  planChinese?(
+    text: string,
+    opts: {
+      rankCutoff: number;
+      cutZh?: (text: string) => string[];
+      maxOccurrences?: number;
+      canRender?: (start: number, end: number) => boolean;
+    },
+  ): GlossOccurrence[];
 }
 
 /** The reader's own marks from the vocabulary builder, keyed by normalized word. */
