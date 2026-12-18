@@ -207,3 +207,76 @@ export const findGlossWord = (target: HTMLElement | null): string | null => {
   const word = clone.textContent?.trim() ?? '';
   return word || null;
 };
+
+/**
+ * Extract the section's original plain text WITHOUT modifying or clearing existing
+ * `<ruby class="wl-gloss">` tags in the live DOM. Skips `<rt>`, `<rp>`, `<script>`, `<style>`.
+ */
+export const extractCleanSectionText = (doc: Document): string => {
+  const root = doc.body ?? doc.documentElement;
+  if (!root) return '';
+  let text = '';
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => {
+      let p: Node | null = n.parentNode;
+      while (p) {
+        if (p.nodeType === Node.ELEMENT_NODE) {
+          const tag = (p as Element).tagName.toLowerCase();
+          if (tag === 'rt' || tag === 'rp' || tag === 'script' || tag === 'style') {
+            return NodeFilter.FILTER_REJECT;
+          }
+        }
+        p = p.parentNode;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    text += (n as Text).data;
+  }
+  return text;
+};
+
+const getCleanElementText = (el: Element): string => {
+  const clone = el.cloneNode(true) as Element;
+  clone.querySelectorAll('rt, rp').forEach((n) => n.remove());
+  return clone.textContent ?? '';
+};
+
+/**
+ * Non-destructively patch matching `<ruby class="wl-gloss">` tags' `<rt>` text in place.
+ * Returns how many correction items were matched in place vs how many still need a full re-plan
+ * (e.g. words not yet wrapped in a matching single `<ruby>`).
+ */
+export const patchGlossesInPlace = (
+  doc: Document,
+  corrections: Array<{ word: string; context?: string; gloss: string }>,
+): { patched: number; unmatched: number } => {
+  if (!corrections.length) return { patched: 0, unmatched: 0 };
+  const rubies = [...doc.querySelectorAll(`ruby.${GLOSS_CLASS}`)];
+  let patched = 0;
+  let unmatched = 0;
+
+  for (const item of corrections) {
+    if (!item.word || !item.gloss) continue;
+    let matchedThis = false;
+    for (const ruby of rubies) {
+      const baseText = getCleanElementText(ruby).trim();
+      if (baseText !== item.word) continue;
+      if (item.context) {
+        const block = ruby.closest('p, div, li, blockquote, td, h1, h2, h3, h4, h5, h6') ?? ruby.parentElement;
+        const blockText = block ? getCleanElementText(block) : '';
+        if (!blockText.includes(item.context)) continue;
+      }
+      const rt = ruby.querySelector('rt');
+      if (rt) {
+        rt.textContent = item.gloss;
+        matchedThis = true;
+      }
+    }
+    if (matchedThis) patched++;
+    else unmatched++;
+  }
+
+  return { patched, unmatched };
+};

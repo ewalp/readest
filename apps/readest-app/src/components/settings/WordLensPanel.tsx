@@ -72,6 +72,8 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
   const [resolving, setResolving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
+  const [aiProofreading, setAiProofreading] = useState(false);
+  const [aiProgress, setAiProgress] = useState<string>('');
 
   // Fetch the manifest once on mount to filter the hint-language selector and
   // resolve the data-pack row. If it fails, the selector falls back to the full
@@ -405,51 +407,181 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
       <BoxedList title={_('Data')}>
         {renderDataPackRow()}
         {(bookSource === 'zh' || !bookSource || isCJKEnv()) && (
-          <SettingsRow
-            label={_('刷新注音缓存')}
-            description={_('清空本书旧缓存并使用内置古今汉语审音引擎按章异步重新生成注音')}
-            disabled={!wordLensEnabled}
-          >
-            <button
-              type='button'
+          <>
+            <SettingsRow
+              label={_('AI 增量校对')}
+              description={_(
+                '后台校对当前章的人名、地名、现代语境多音字与文言异读；不清空现有注音，原地无感替换',
+              )}
               disabled={!wordLensEnabled}
-              onClick={async () => {
-                eventDispatcher.dispatch('toast', {
-                  type: 'info',
-                  message: _('正在刷新当前章节注音...'),
-                });
-                const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
-                await wordLensDB.clearBook(bookKey);
-
-                const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
-                  '@/app/reader/utils/wordlensSection'
-                );
-                const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
-                const foliateView = useReaderStore.getState().getView(bookKey);
-                const contents = foliateView?.renderer?.getContents?.() || [];
-                for (const { doc, index } of contents) {
-                  if (doc && appService) {
-                    clearGlosses(doc, true);
-                    invalidateSectionGlossCache(doc);
-                    await refreshSectionGlosses(doc, viewSettings, {
-                      appService,
-                      bookKey,
-                      sectionIndex: index,
-                      bookLang: bookData?.book?.primaryLanguage,
-                      appLang,
-                    });
-                  }
-                }
-                eventDispatcher.dispatch('toast', {
-                  type: 'success',
-                  message: _('当前章节注音刷新完成！'),
-                });
-              }}
-              className='btn btn-contrast btn-sm shrink-0'
             >
-              {_('刷新注音')}
-            </button>
-          </SettingsRow>
+              <button
+                type='button'
+                disabled={!wordLensEnabled || aiProofreading}
+                onClick={async () => {
+                  const aiSettings = useSettingsStore.getState().settings?.aiSettings;
+                  if (!aiSettings?.enabled) {
+                    eventDispatcher.dispatch('toast', {
+                      type: 'warning',
+                      message: _('请先在设置中启用并配置 AI 服务'),
+                    });
+                    return;
+                  }
+
+                  setAiProofreading(true);
+                  setAiProgress('');
+                  eventDispatcher.dispatch('toast', {
+                    type: 'info',
+                    message: _('AI 正在后台增量校对当前章，原有注音保持不变...'),
+                  });
+
+                  try {
+                    const { getAIProvider } = await import('@/services/ai/providers');
+                    const { correctSectionWithAI, DynamicZhPinyinSource } = await import(
+                      '@/services/wordlens/zhPinyinSource'
+                    );
+                    const { extractCleanSectionText, patchGlossesInPlace } = await import(
+                      '@/app/reader/utils/wordlensRuby'
+                    );
+                    const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
+                      '@/app/reader/utils/wordlensSection'
+                    );
+                    const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
+
+                    const source = new DynamicZhPinyinSource(undefined, bookKey);
+                    const foliateView = useReaderStore.getState().getView(bookKey);
+                    const contents = foliateView?.renderer?.getContents?.() || [];
+                    const level = viewSettings.wordLensLevel ?? 3;
+                    let totalCorrected = 0;
+
+                    for (const { doc, index } of contents) {
+                      if (!doc) continue;
+                      // Non-destructive: read plain text directly WITHOUT clearing existing <ruby> tags!
+                      const plainText = extractCleanSectionText(doc);
+                      if (!plainText.trim()) continue;
+
+                      let sectionPatches: Array<{ word: string; context?: string; gloss: string }> =
+                        [];
+                      const corrected = await correctSectionWithAI(
+                        plainText,
+                        source,
+                        () => getAIProvider(aiSettings),
+                        {
+                          bookKey,
+                          onChunkProgress: (cur, total) => setAiProgress(`${cur}/${total}`),
+                          onCorrections: (items) => {
+                            sectionPatches = items;
+                          },
+                        },
+                      );
+
+                      if (corrected > 0) {
+                        totalCorrected += corrected;
+                        const sectionKey =
+                          index !== undefined
+                            ? String(index)
+                            : (doc.defaultView?.frameElement as Element | undefined)?.getAttribute?.(
+                                'data-index',
+                              ) ||
+                              doc.location?.pathname ||
+                              doc.location?.href ||
+                              '0';
+
+                        // Invalidate ONLY this section's DB cache so re-opening keeps AI corrections
+                        await wordLensDB.deleteSectionGlosses(bookKey, sectionKey, level);
+
+                        // Hot-swap matching <rt> tags in place with zero flicker
+                        const { unmatched } = patchGlossesInPlace(doc, sectionPatches);
+                        // Only re-plan locally (0ms, no network) if AI spotted words not yet wrapped
+                        if (unmatched > 0 && appService) {
+                          invalidateSectionGlossCache(doc);
+                          await refreshSectionGlosses(doc, viewSettings, {
+                            appService,
+                            bookKey,
+                            sectionIndex: index,
+                            bookLang: bookData?.book?.primaryLanguage,
+                            appLang,
+                          });
+                        }
+                      }
+                    }
+
+                    eventDispatcher.dispatch('toast', {
+                      type: 'success',
+                      message:
+                        totalCorrected > 0
+                          ? `${_('AI 增量校对完成，已原地更新并持久化！')}（共校准 ${totalCorrected} 处）`
+                          : _('AI 审校完成：当前章节注音均准确无误！'),
+                    });
+                  } catch (e) {
+                    console.error('[wordlens] AI incremental proofreading failed:', e);
+                    eventDispatcher.dispatch('toast', {
+                      type: 'error',
+                      message: _('AI 校对失败（原有注音已保留），请检查网络或模型配置'),
+                    });
+                  } finally {
+                    setAiProofreading(false);
+                    setAiProgress('');
+                  }
+                }}
+                className='btn btn-ghost btn-sm eink-bordered shrink-0'
+              >
+                {aiProofreading ? (
+                  <span className='flex items-center gap-1.5'>
+                    <span className='loading loading-spinner loading-xs' />
+                    {aiProgress ? `${_('校对中')} ${aiProgress}` : _('校对中...')}
+                  </span>
+                ) : (
+                  _('AI 校对')
+                )}
+              </button>
+            </SettingsRow>
+            <SettingsRow
+              label={_('刷新注音缓存')}
+              description={_('清空本书旧缓存并使用内置古今汉语审音引擎按章异步重新生成注音')}
+              disabled={!wordLensEnabled}
+            >
+              <button
+                type='button'
+                disabled={!wordLensEnabled || aiProofreading}
+                onClick={async () => {
+                  eventDispatcher.dispatch('toast', {
+                    type: 'info',
+                    message: _('正在刷新当前章节注音...'),
+                  });
+                  const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
+                  await wordLensDB.clearBook(bookKey);
+
+                  const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
+                    '@/app/reader/utils/wordlensSection'
+                  );
+                  const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
+                  const foliateView = useReaderStore.getState().getView(bookKey);
+                  const contents = foliateView?.renderer?.getContents?.() || [];
+                  for (const { doc, index } of contents) {
+                    if (doc && appService) {
+                      clearGlosses(doc, true);
+                      invalidateSectionGlossCache(doc);
+                      await refreshSectionGlosses(doc, viewSettings, {
+                        appService,
+                        bookKey,
+                        sectionIndex: index,
+                        bookLang: bookData?.book?.primaryLanguage,
+                        appLang,
+                      });
+                    }
+                  }
+                  eventDispatcher.dispatch('toast', {
+                    type: 'success',
+                    message: _('当前章节注音刷新完成！'),
+                  });
+                }}
+                className='btn btn-contrast btn-sm shrink-0'
+              >
+                {_('刷新注音')}
+              </button>
+            </SettingsRow>
+          </>
         )}
         <SettingsSwitchRow
           label={_('Auto-download')}

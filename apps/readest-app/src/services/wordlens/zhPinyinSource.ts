@@ -976,7 +976,11 @@ export async function correctSectionWithAI(
   text: string,
   source: DynamicZhPinyinSource,
   getAIProviderFn?: () => unknown,
-  opts?: { bookKey?: string; onChunkProgress?: (current: number, total: number) => void },
+  opts?: {
+    bookKey?: string;
+    onChunkProgress?: (current: number, total: number) => void;
+    onCorrections?: (items: Array<{ word: string; context?: string; gloss: string }>) => void;
+  },
 ): Promise<number> {
   const cleanText = text?.trim() ?? '';
   if (!cleanText || !getAIProviderFn) return 0;
@@ -990,33 +994,33 @@ export async function correctSectionWithAI(
   }
 
   const systemPrompt =
-    '你是教育部《普通话异读词审音表》、商务印书馆《古汉语常用字字典》及统编版语文教材的权威古汉语训诂与音韵审音专家。你的任务是为学生阅读古文言文（如《王阳明全集》《传习录》《四书五经》《古文观止》）及现代书籍提供零差错的多音字、文言破读、通假字审音。只输出合法的纯 JSON 数组，严禁输出任何多余说明或 Markdown 代码块。';
+    '你是教育部《普通话异读词审音表》《现代汉语词典》（第7版）与商务印书馆《古汉语常用字字典》（第5版）的权威现代及古代汉语审音专家。请根据文本实际体裁（现代白话文或文言文）精准审校易错读音。只输出合法的纯 JSON 数组，严禁输出任何多余说明或 Markdown 代码块。';
 
   const chunks = splitIntoChunks(cleanText, 2800, 8);
   let totalCorrected = 0;
   const persistedAdditions: PersistedAiOverride[] = [];
+  const formattedPatches: Array<{ word: string; context?: string; gloss: string }> = [];
 
   for (let i = 0; i < chunks.length; i++) {
     opts?.onChunkProgress?.(i + 1, chunks.length);
     const chunk = chunks[i]!;
-    const prompt = `请逐句审读以下文本，找出所有容易被普通现代汉语拼音工具标错的【文言多音字/破读字】【通假字】【古代专名/官职/人名/地名】以及【生僻难字】，严格依据《古汉语常用字字典》（第5版）与《现代汉语词典》（第7版）现行规范给出带声调符号的标准拼音：
+    const prompt = `请逐句审读以下文本，先判断它是【现代文】还是【文言文/古籍】，仅找出普通自动拼音工具容易标错的词并给出带声调符号的标准拼音：
 
-必须重点排查的典型文言审音陷阱（举一反三）：
-1. 【省】：凡表「审察、反省、醒悟、探视」（如「漫不省究」「省察克治」「不省」「退而省其私」「晨昏定省」）必读 xǐng，绝不可标为 shěng！仅表「减省、官署」（如「省刑罚」「中书省」）读 shěng。
-2. 【少】：凡表「年少、年轻、副职古官」（如「人见其少时」「吾少也贱」「少长咸集」「少傅」）必读 shào，绝不可标为 shǎo！
-3. 【好/恶】：凡表「喜爱」的「好」（如「好学」「如好好色」首好、「投其所好」）读 hào；凡表「憎恶」的「恶」（如「羞恶之心」「如恶恶臭」首恶、「所恶」）读 wù；表疑问/感叹代词「何、安」（如「恶乎」「恶能」）读 wū。
-4. 【通假与经典异读】：「孝弟」之「弟」通「悌」读 tì；「乡原」之「原」通「愿」读 yuàn；「句读」之「读」读 dòu；「一暴十寒/一日暴之」之「暴」读 pù；「不亦说乎/秦伯说」之「说」通「悦」读 yuè；「知者乐水/仁义礼知」中通「智」之「知」读 zhì、「乐水/乐山」之「乐」读 yào；「发而皆中节/木直中绳/莫不中音」之「中」读 zhòng；「六艺经传/传舍」之「传」读 zhuàn；「千乘/万乘」之「乘」读 shèng；「弱冠/冠者/沐猴而冠」之「冠」读 guàn；「度德量力/忖度」之「度」读 duó；「数罟」读 cù gǔ，「数见/数目/频数」之「数」读 shuò；「稽首」读 qǐ shǒu，「会稽」读 kuài jī，「滑稽」读 gǔ jī；古官职「士大夫/卿大夫/御史大夫」必读 dà fū（非医生 dài fu）；「曾参」读 zēng shēn；「铅山」读 yán shān；「吾语女」读 wú yù rǔ。
-5. 注意遵守现行审音统读规范：如「德行/品行/操行」现统读 xíng（勿标旧读 xìng）；「说服」统读 shuō fú。
+必须重点排查的四类易错读音：
+1. 【姓氏人名与地名专名】（现代书、小说、历史书极易错）：如姓氏「单 Shàn」「解 Xiè」「仇 Qiú」「查 Zhā」「区 Ōu」「任 Rén」「盖 Gě」「曾 Zēng」「朴 Piáo」「冼 Xiǎn」「华 Huà」「种 Chóng」；地名「六安 Lù ān」「铅山 Yán shān」「蔚县 Yù xiàn」「洪洞 Hóng tóng」「番禺 Pān yú」「大埔 Dà bù」「台州 Tāi zhōu」「会稽 Kuài jī」。
+2. 【现代语境多音词】：如「便宜」（价低 pián yi vs 方便/便宜行事 biàn yí）、「地道」（纯正 dì dao vs 地下通道 dì dào）、「大夫」（现代医生 dài fu vs 古代官职 dà fū）、「行/长/重/乐/弹/角/着/给/血/露」等依语境变音的词。
+3. 【文言文破读与通假字】（仅当文本为文言/引述古文时适用）：如「省」（审察反省 xǐng vs 减省官署 shěng）、「少」（年少 shào vs 多少 shǎo）、「好/恶」（喜爱 hào / 憎恶 wù / 疑问 wū）、「孝弟 tì」「乡原 yuàn」「句读 dòu」「一暴十寒 pù」「不亦说乎 yuè」「知者乐水 zhì/yào」「中节 zhòng」「经传 zhuàn」「千乘 shèng」「弱冠 guàn」「忖度 duó」「数见 shuò」「稽首 qǐ」。
+4. 【防误改原则】：现代白话文严格遵循《现代汉语词典》（第7版）现行统读规范（如「德行/品行」读 xíng，「说服」读 shuō fú），**严禁将现代白话里的普通词改成古音**！没有把握或本身不难的词不要输出。
 
 输出格式要求（纯 JSON 数组）：
-- \`word\`：需要校准的词或单字（优先给 2~4 字固定词组如 \`"省究"\`、\`"少时"\`，若为自由搭配则给单字并配合 \`context\`）；
+- \`word\`：需要校准的词或单字（优先 2~4 字固定词组如 \`"便宜"\`、\`"六安"\`、\`"省究"\`，单字务必配 \`context\`）；
 - \`context\`：原文中包含该 \`word\` 的 4~10 字原句片段（用于精准定位，防止误改同章其他不同读音的同字）；
-- \`pinyin\`：与 \`word\` 字数严格一一对应的带声调符号小写拼音，字间单空格分隔（如 \`"xǐng jiū"\`）；
-- \`gloss\`：简明文言字义（2~6 字，如 \`"审察穷究"\`，可选）。
+- \`pinyin\`：与 \`word\` 汉字数严格一一对应的带声调符号小写拼音，字间单空格分隔（如 \`"xǐng jiū"\`）；
+- \`gloss\`：简明释义（2~6 字，可选，现代常见词可省略）。
 
 示例：
-[{"word": "省究", "context": "漫不省究", "pinyin": "xǐng jiū", "gloss": "审察穷究"}, {"word": "少", "context": "人见其少时", "pinyin": "shào", "gloss": "年少"}]
-若本段无任何易错多音字或生僻字，返回 []。
+[{"word": "六安", "context": "家住安徽六安", "pinyin": "lù ān"}, {"word": "省究", "context": "漫不省究", "pinyin": "xǐng jiū", "gloss": "审察穷究"}]
+若本段无任何易错多音字或专名，返回 []。
 
 待审校文本：
 """
@@ -1042,6 +1046,8 @@ ${chunk}
       const gloss = item?.gloss?.trim();
       const context = item?.context?.trim();
       if (!word || (!py && !gloss)) continue;
+      // Validate syllable count matches Han character count to reject LLM hallucinations
+      if (py && py.split(/\s+/).filter(Boolean).length !== Array.from(word).length) continue;
 
       const entry: ZhOverrideEntry = { pinyin: py, gloss, context };
       if (context && context.includes(word) && py) {
@@ -1054,12 +1060,22 @@ ${chunk}
       }
       source.setOverride(word, entry);
       persistedAdditions.push({ word, pinyin: py, gloss, context });
+      const formatted = formatZhGloss(
+        py ?? pinyin(word, { toneType: 'symbol', type: 'string' }),
+        gloss,
+      );
+      if (formatted) {
+        formattedPatches.push({ word, context, gloss: formatted });
+      }
       totalCorrected++;
     }
   }
 
   if (opts?.bookKey && persistedAdditions.length > 0) {
     savePersistedAiOverrides(opts.bookKey, persistedAdditions);
+  }
+  if (formattedPatches.length > 0) {
+    opts?.onCorrections?.(formattedPatches);
   }
 
   return totalCorrected;

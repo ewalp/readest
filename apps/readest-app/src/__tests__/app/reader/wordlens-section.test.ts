@@ -21,6 +21,8 @@ import {
   applyGlossesAsync,
   buildSectionTextModel,
   clearGlosses,
+  extractCleanSectionText,
+  patchGlossesInPlace,
 } from '@/app/reader/utils/wordlensRuby';
 import { toStableBookHash } from '@/services/wordlens/wordlensDB';
 import { loadGlossIndex } from '@/services/wordlens/glossPacks';
@@ -396,5 +398,25 @@ describe('Chinese built-in pinyin fast path, stable bookKey cache, and async chu
     );
     expect(finished).toBe(false);
     expect(doc.querySelectorAll('ruby.wl-gloss').length).toBe(50);
+  });
+
+  it('extracts clean plain text and patches matching <rt> tags in place without clearing existing rubies', () => {
+    const doc = document.implementation.createHTMLDocument('inplace-patch');
+    doc.body.innerHTML =
+      '<p>请<ruby class="wl-gloss">大夫<rt>dà fū</rt></ruby>来看病。</p><p>古之<ruby class="wl-gloss">大夫<rt>dà fū</rt></ruby>也。</p>';
+
+    // 1. Plain text extraction must NOT touch or remove any <ruby> tags
+    expect(extractCleanSectionText(doc)).toBe('请大夫来看病。古之大夫也。');
+    expect(doc.querySelectorAll('ruby.wl-gloss').length).toBe(2);
+
+    // 2. Context-scoped in-place patch updates ONLY the modern doctor occurrence
+    const { patched, unmatched } = patchGlossesInPlace(doc, [
+      { word: '大夫', context: '请大夫来看病', gloss: 'dài fu' },
+      { word: '六安', context: '安徽六安', gloss: 'lù ān' },
+    ]);
+    expect(patched).toBe(1);
+    expect(unmatched).toBe(1);
+    const rts = [...doc.querySelectorAll('ruby.wl-gloss > rt')].map((rt) => rt.textContent);
+    expect(rts).toEqual(['dài fu', 'dà fū']);
   });
 });

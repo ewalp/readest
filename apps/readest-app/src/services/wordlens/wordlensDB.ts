@@ -99,6 +99,23 @@ class WordLensDB {
     }
   }
 
+  async deleteSectionGlosses(bookKey: string, sectionKey: string, level: number): Promise<void> {
+    try {
+      const hash = toStableBookHash(bookKey);
+      const db = await this.openDB(hash);
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const fullKey = `${CACHE_SCHEMA}::${hash}::${sectionKey}::${level}`;
+        const req = store.delete(fullKey);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   async clearBook(bookKey: string): Promise<void> {
     const hash = toStableBookHash(bookKey);
     if (this.dbs.has(hash)) {

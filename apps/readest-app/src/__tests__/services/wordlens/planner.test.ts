@@ -274,4 +274,33 @@ describe('Classical Chinese (文言文) polyphone & contextual AI overrides', ()
     expect(firstShao?.gloss).toBe('shào · 年少');
     expect(secondShao?.gloss).toBe('shǎo');
   });
+
+  it('rejects hallucinated AI items with mismatched syllable counts and emits valid patches via onCorrections', async () => {
+    const src = new DynamicZhPinyinSource();
+    let patches: Array<{ word: string; context?: string; gloss: string }> = [];
+    const count = await correctSectionWithAI(
+      '家住安徽六安，请大夫来看病。',
+      src,
+      () => ({
+        async *streamChat() {
+          yield JSON.stringify([
+            { word: '六安', context: '安徽六安', pinyin: 'lù ān' },
+            { word: '大夫', context: '请大夫来看病', pinyin: 'dài fu', gloss: '医生' },
+            // Hallucinated mismatch: 2 chars with 3 syllables -> must be rejected
+            { word: '看病', context: '来看病', pinyin: 'kàn bìng le' },
+          ]);
+        },
+      }),
+      {
+        onCorrections: (items) => {
+          patches = items;
+        },
+      },
+    );
+    expect(count).toBe(2);
+    expect(patches).toEqual([
+      { word: '六安', context: '安徽六安', gloss: 'lù ān' },
+      { word: '大夫', context: '请大夫来看病', gloss: 'dài fu · 医生' },
+    ]);
+  });
 });
