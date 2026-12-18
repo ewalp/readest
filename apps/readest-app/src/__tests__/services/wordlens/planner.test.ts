@@ -303,4 +303,34 @@ describe('Classical Chinese (文言文) polyphone & contextual AI overrides', ()
       { word: '大夫', context: '请大夫来看病', gloss: 'dài fu · 医生' },
     ]);
   });
+
+  it('isolates persisted AI overrides per bookHash so Classical overrides never leak into Modern books', async () => {
+    const srcA = new DynamicZhPinyinSource(undefined, 'bookA-open1');
+    await correctSectionWithAI(
+      '古之大夫也。',
+      srcA,
+      () => ({
+        async *streamChat() {
+          yield JSON.stringify([{ word: '大夫', pinyin: 'dà fū', gloss: '古官职' }]);
+        },
+      }),
+      { bookKey: 'bookA-open1' },
+    );
+
+    // Re-opening Book A with a new suffix sees Book A's AI override
+    const srcAReopen = new DynamicZhPinyinSource(undefined, 'bookA-open2');
+    const occA = planGlosses('古之大夫也。', srcAReopen, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 1),
+    });
+    expect(occA.find((o) => o.word === '大夫')?.gloss).toBe('dà fū · 古官职');
+
+    // Opening Book B (modern book) MUST NOT inherit Book A's override
+    const srcB = new DynamicZhPinyinSource(undefined, 'bookB-open1');
+    const occB = planGlosses('请大夫来看病。', srcB, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 1),
+    });
+    expect(occB.find((o) => o.word === '大夫')?.gloss).not.toBe('dà fū · 古官职');
+  });
 });

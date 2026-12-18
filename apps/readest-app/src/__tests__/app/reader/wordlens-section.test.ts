@@ -439,4 +439,94 @@ describe('Chinese built-in pinyin fast path, stable bookKey cache, and async chu
     await refreshSectionGlosses(doc, vs, c);
     expect(doc.querySelectorAll('ruby.wl-gloss').length).toBe(beforeCount);
   });
+
+  it('handles a 30,000-char Classical chapter quickly in a single pass with onGlossesChanged firing exactly once', async () => {
+    const doc = document.implementation.createHTMLDocument('large-chapter');
+    const para =
+      '<p>人见其少时，漫不省究，躯壳起念，默坐澄心，着实用功，痛自省责。先生曰：知行合一，致良知者，圣学之要也。</p>';
+    doc.body.innerHTML = para.repeat(500); // ~26,000 Chinese chars across 500 <p> tags
+    const onGlossesChanged = vi.fn();
+    const vs = viewSettings({ wordLensLevel: 3, wordLensHintLang: '' });
+    const c = ctx({
+      bookKey: 'wym-large-open1',
+      sectionIndex: 5,
+      bookLang: 'zh-CN',
+      appLang: 'zh-CN',
+      onGlossesChanged,
+    });
+
+    const t0 = performance.now();
+    await Promise.all([
+      refreshSectionGlosses(doc, vs, c),
+      refreshSectionGlosses(doc, vs, c),
+      refreshSectionGlosses(doc, vs, c),
+    ]);
+    const elapsed = performance.now() - t0;
+
+    // Follow-up stabilized events must be 0ms no-ops
+    await refreshSectionGlosses(doc, vs, c);
+    await refreshSectionGlosses(doc, vs, c);
+
+    expect(onGlossesChanged).toHaveBeenCalledTimes(1);
+    expect(elapsed).toBeLessThan(1500);
+    const rubies = doc.querySelectorAll('ruby.wl-gloss');
+    expect(rubies.length).toBeGreaterThan(500);
+    // Both first paragraph AND last paragraph must be annotated (no truncation)
+    const paragraphs = doc.querySelectorAll('p');
+    expect(paragraphs[0]?.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+    expect(paragraphs[499]?.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+  });
+
+  it('does not loop or emit onGlossesChanged on 0-gloss cover/image sections', async () => {
+    const doc = document.implementation.createHTMLDocument('cover-section');
+    doc.body.innerHTML = '<div><img src="cover.jpg" alt="cover" /></div>';
+    const onGlossesChanged = vi.fn();
+    const vs = viewSettings({ wordLensLevel: 3, wordLensHintLang: '' });
+    const c = ctx({
+      bookKey: 'wym-cover-open1',
+      sectionIndex: 0,
+      bookLang: 'zh-CN',
+      appLang: 'zh-CN',
+      onGlossesChanged,
+    });
+
+    await refreshSectionGlosses(doc, vs, c);
+    await refreshSectionGlosses(doc, vs, c);
+    await refreshSectionGlosses(doc, vs, c);
+    expect(onGlossesChanged).not.toHaveBeenCalled();
+  });
+
+  it('restores pinyin cleanly across book close/re-entry (new bookKey suffix) and Ch1 -> Ch2 -> Ch1 flips', async () => {
+    const vs = viewSettings({ wordLensLevel: 3, wordLensHintLang: '' });
+
+    // Open #1, Chapter 1
+    const ch1DocA = document.implementation.createHTMLDocument('ch1-a');
+    ch1DocA.body.innerHTML = '<p>人见其少时，漫不省究。</p>';
+    await refreshSectionGlosses(
+      ch1DocA,
+      vs,
+      ctx({ bookKey: 'wym-reentry-open1', sectionIndex: 1, bookLang: 'zh-CN', appLang: 'zh-CN' }),
+    );
+    expect(ch1DocA.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+
+    // Flip to Chapter 2
+    const ch2Doc = document.implementation.createHTMLDocument('ch2');
+    ch2Doc.body.innerHTML = '<p>躯壳起念，默坐澄心。</p>';
+    await refreshSectionGlosses(
+      ch2Doc,
+      vs,
+      ctx({ bookKey: 'wym-reentry-open1', sectionIndex: 2, bookLang: 'zh-CN', appLang: 'zh-CN' }),
+    );
+    expect(ch2Doc.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+
+    // Close & re-open book (new bookKey suffix!) -> fresh Document for Chapter 1
+    const ch1DocB = document.implementation.createHTMLDocument('ch1-b');
+    ch1DocB.body.innerHTML = '<p>人见其少时，漫不省究。</p>';
+    await refreshSectionGlosses(
+      ch1DocB,
+      vs,
+      ctx({ bookKey: 'wym-reentry-open2', sectionIndex: 1, bookLang: 'zh-CN', appLang: 'zh-CN' }),
+    );
+    expect(ch1DocB.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+  });
 });

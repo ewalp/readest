@@ -583,17 +583,32 @@ const formatZhGloss = (py?: string, gloss?: string): string => {
   return cleanP || cleanG;
 };
 
-/** Cache for global AI-verified word-level overrides. */
-const aiCorrectionCache = new Map<string, ZhOverrideEntry>();
+interface BookAiCache {
+  words: Map<string, ZhOverrideEntry>;
+  contextual: Array<{ word: string; context: string; pinyin: string; gloss?: string }>;
+}
 
-/** Cache for context-anchored AI-verified overrides (e.g. "省" inside "漫不省究" -> "xǐng"). */
-const aiContextualCache: Array<{ word: string; context: string; pinyin: string; gloss?: string }> =
-  [];
+/** Per-book AI override caches keyed by stable `bookHash`, preventing Classical overrides from leaking into Modern books. */
+const bookAiCaches = new Map<string, BookAiCache>();
 
-/** Load persisted AI overrides for a book into memory caches so they survive app restarts. */
+const normalizeBookHash = (bookKey?: string): string =>
+  bookKey ? bookKey.split('-')[0] || bookKey : '__default__';
+
+function getBookAiCache(bookKey?: string): BookAiCache {
+  const hash = normalizeBookHash(bookKey);
+  let cache = bookAiCaches.get(hash);
+  if (!cache) {
+    cache = { words: new Map(), contextual: [] };
+    bookAiCaches.set(hash, cache);
+  }
+  return cache;
+}
+
+/** Load persisted AI overrides for a book into its scoped memory cache so they survive app restarts. */
 export function loadPersistedAiOverrides(bookKey?: string): void {
   if (!bookKey || typeof localStorage === 'undefined') return;
-  const bookHash = bookKey.split('-')[0] || bookKey;
+  const bookHash = normalizeBookHash(bookKey);
+  const cache = getBookAiCache(bookHash);
   try {
     const raw = localStorage.getItem(`${AI_OVERRIDE_STORAGE_PREFIX}${bookHash}`);
     if (!raw) return;
@@ -602,11 +617,11 @@ export function loadPersistedAiOverrides(bookKey?: string): void {
     for (const item of list) {
       if (!item?.word || (!item.pinyin && !item.gloss)) continue;
       if (item.context && item.context.includes(item.word) && item.pinyin) {
-        const exists = aiContextualCache.some(
+        const exists = cache.contextual.some(
           (c) => c.word === item.word && c.context === item.context,
         );
         if (!exists) {
-          aiContextualCache.push({
+          cache.contextual.push({
             word: item.word,
             context: item.context,
             pinyin: item.pinyin,
@@ -614,7 +629,7 @@ export function loadPersistedAiOverrides(bookKey?: string): void {
           });
         }
       } else {
-        aiCorrectionCache.set(item.word, {
+        cache.words.set(item.word, {
           pinyin: item.pinyin,
           gloss: item.gloss,
         });
@@ -627,7 +642,7 @@ export function loadPersistedAiOverrides(bookKey?: string): void {
 
 function savePersistedAiOverrides(bookKey: string, additions: PersistedAiOverride[]): void {
   if (!bookKey || !additions.length || typeof localStorage === 'undefined') return;
-  const bookHash = bookKey.split('-')[0] || bookKey;
+  const bookHash = normalizeBookHash(bookKey);
   try {
     const key = `${AI_OVERRIDE_STORAGE_PREFIX}${bookHash}`;
     const existingRaw = localStorage.getItem(key);
@@ -648,15 +663,17 @@ function savePersistedAiOverrides(bookKey: string, additions: PersistedAiOverrid
 
 /**
  * In-memory Chinese GlossSource powered by full-sentence `pinyin-pro` + Classical Chinese
- * philological dictionary & grammatical rules + persisted AI contextual overrides.
+ * philological dictionary & grammatical rules + per-book persisted AI contextual overrides.
  */
 export class DynamicZhPinyinSource implements GlossSource {
   #overrides: Map<string, ZhOverrideEntry>;
   #contextualOverrides: Array<{ word: string; context: string; pinyin: string; gloss?: string }>;
+  #bookHash: string;
 
   constructor(overrides?: Map<string, ZhOverrideEntry>, bookKey?: string) {
     this.#overrides = overrides ?? new Map();
     this.#contextualOverrides = [];
+    this.#bookHash = normalizeBookHash(bookKey);
     if (bookKey) loadPersistedAiOverrides(bookKey);
   }
 
@@ -688,8 +705,9 @@ export class DynamicZhPinyinSource implements GlossSource {
       for (let i = start; i < end; i++) covered[i] = 1;
     };
 
-    // 1. Highest priority: context-anchored AI overrides (instance + global persisted cache)
-    const contextualList = [...this.#contextualOverrides, ...aiContextualCache].sort(
+    // 1. Highest priority: context-anchored AI overrides (instance + per-book persisted cache)
+    const bookCache = getBookAiCache(this.#bookHash);
+    const contextualList = [...this.#contextualOverrides, ...bookCache.contextual].sort(
       (a, b) => b.context.length - a.context.length || b.word.length - a.word.length,
     );
     for (const item of contextualList) {
@@ -717,7 +735,7 @@ export class DynamicZhPinyinSource implements GlossSource {
 
     // 2. Multi-char AI word overrides without context
     const aiPhrases = new Map<string, ZhOverrideEntry>();
-    for (const [w, e] of aiCorrectionCache.entries()) {
+    for (const [w, e] of bookCache.words.entries()) {
       if (w.length >= 2) aiPhrases.set(w, e);
     }
     for (const [w, e] of this.#overrides.entries()) {
@@ -861,7 +879,8 @@ export class DynamicZhPinyinSource implements GlossSource {
       if (!/[\u3400-\u9fff\uf900-\ufaff]/.test(t.word)) continue;
       if (opts.canRender && !opts.canRender(t.start, t.end)) continue;
 
-      const override = this.#overrides.get(t.word) ?? aiCorrectionCache.get(t.word);
+      const bookCache = getBookAiCache(this.#bookHash);
+      const override = this.#overrides.get(t.word) ?? bookCache.words.get(t.word);
       const rank = override ? 30000 : getZhRank(t.word);
       if (!isDifficult(rank, opts.rankCutoff)) continue;
 
@@ -890,7 +909,8 @@ export class DynamicZhPinyinSource implements GlossSource {
   lookup(word: string): GlossEntry | null {
     if (!word || !/[\u3400-\u9fff\uf900-\ufaff]/.test(word)) return null;
 
-    const override = this.#overrides.get(word) ?? aiCorrectionCache.get(word);
+    const bookCache = getBookAiCache(this.#bookHash);
+    const override = this.#overrides.get(word) ?? bookCache.words.get(word);
     const rank = override ? 30000 : getZhRank(word);
 
     if (override) {
@@ -1007,7 +1027,8 @@ export async function correctSectionWithAI(
   if (!provider) throw new Error('AI provider not initialized');
 
   if (opts?.bookKey) loadPersistedAiOverrides(opts.bookKey);
-  for (const [word, entry] of aiCorrectionCache.entries()) {
+  const bookCache = getBookAiCache(opts?.bookKey);
+  for (const [word, entry] of bookCache.words.entries()) {
     source.setOverride(word, entry);
   }
 
@@ -1069,12 +1090,12 @@ ${chunk}
 
       const entry: ZhOverrideEntry = { pinyin: py, gloss, context };
       if (context && context.includes(word) && py) {
-        const exists = aiContextualCache.some((c) => c.word === word && c.context === context);
+        const exists = bookCache.contextual.some((c) => c.word === word && c.context === context);
         if (!exists) {
-          aiContextualCache.push({ word, context, pinyin: py, gloss });
+          bookCache.contextual.push({ word, context, pinyin: py, gloss });
         }
       } else {
-        aiCorrectionCache.set(word, entry);
+        bookCache.words.set(word, entry);
       }
       source.setOverride(word, entry);
       persistedAdditions.push({ word, pinyin: py, gloss, context });

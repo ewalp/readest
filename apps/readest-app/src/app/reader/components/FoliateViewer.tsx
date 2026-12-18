@@ -823,6 +823,34 @@ const FoliateViewer: React.FC<{
   // lives in the Word Lens settings panel). `wordLensToastShownRef` de-dupes the
   // toast across the multiple section docs a refresh pass touches.
   const wordLensToastShownRef = useRef(false);
+  const wordLensExpandRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (wordLensExpandRafRef.current != null) {
+        cancelAnimationFrame(wordLensExpandRafRef.current);
+        wordLensExpandRafRef.current = null;
+      }
+    };
+  }, []);
+  // In paginated (multi-column) mode, WebKit's ResizeObserver on doc.body does not always
+  // fire when injected <ruby> tags push text into extra horizontal columns, which can clip
+  // the end of a chapter. `setStyles` calls `view.expand()` WITHOUT calling `#scrollToAnchor`
+  // or dispatching `stabilized` (zero scroll jump, zero flashing). In scrolled mode,
+  // ResizeObserver on doc.body already expands height automatically so we skip this.
+  const schedulePaginatedExpand = () => {
+    if (wordLensExpandRafRef.current != null) return;
+    wordLensExpandRafRef.current = requestAnimationFrame(() => {
+      wordLensExpandRafRef.current = null;
+      if (unmountedRef.current) return;
+      const liveVs = getViewSettings(bookKey);
+      if (!liveVs || liveVs.scrolled) return;
+      try {
+        viewRef.current?.renderer?.setStyles?.(getStyles(liveVs, undefined, getLoadedFonts()));
+      } catch {
+        // Ignore if renderer is mid-teardown
+      }
+    });
+  };
   // Re-render hints when this language's Learning / Mastered marks change, not
   // on every lookup the vocabulary records.
   const vocabularyMarksSignature = useVocabularyStore((s) => {
@@ -853,7 +881,13 @@ const FoliateViewer: React.FC<{
       appLang: getLocale(),
       allowDownload,
       vocabulary: useVocabularyStore.getState().getLearningAndMastered(vocabularyLang(bookLang)),
-      onGlossesChanged: () => eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey }),
+      onGlossesChanged: () => {
+        eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
+        const liveVs = getViewSettings(bookKey);
+        if (liveVs && !liveVs.scrolled) {
+          schedulePaginatedExpand();
+        }
+      },
       onProgress: () => {
         if (wordLensToastShownRef.current) return;
         wordLensToastShownRef.current = true;
