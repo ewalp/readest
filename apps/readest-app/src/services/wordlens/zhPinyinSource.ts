@@ -425,6 +425,26 @@ export const CLASSICAL_POLYPHONE_DICT: Record<string, string> = {
   押解: 'yā jiè',
   解元: 'jiè yuán',
   解送: 'jiè sòng',
+  // 春秋史传人名、异体字与文言「还(huán)」
+  蒯瞆: 'kuǎi kuì',
+  蒯聩: 'kuǎi kuì',
+  昏瞆: 'hūn kuì',
+  既还: 'jì huán',
+  乃还: 'nǎi huán',
+  遂还: 'suì huán',
+  复还: 'fù huán',
+  而还: 'ér huán',
+  以还: 'yǐ huán',
+  未还: 'wèi huán',
+  不还: 'bù huán',
+  生还: 'shēng huán',
+  旋还: 'xuán huán',
+  还朝: 'huán cháo',
+  还师: 'huán shī',
+  还乡: 'huán xiāng',
+  还家: 'huán jiā',
+  还归: 'huán guī',
+  往还: 'wǎng huán',
 };
 
 /** Standard Modern Chinese polyphone dictionary. */
@@ -549,6 +569,17 @@ const CLASSICAL_PATTERN_RULES: ClassicalPatternRule[] = [
     regex: /(?:其|余|予|吾|某|公|生|先生|夫子|阳明)少(?:时|也|日|年|孤|好|习|学|尝|游|有)/g,
     targetChar: '少',
     pinyin: 'shào',
+  },
+  // 文言「还」表返回/归还（既还、乃还、遂还、复还、而还、不还、未还、还朝、还乡等）-> huán
+  {
+    regex: /[既乃遂复而以未不将方旋欲自皆俱咸悉相往来归返生报偿交退奉壁]还/g,
+    targetChar: '还',
+    pinyin: 'huán',
+  },
+  {
+    regex: /还[朝归家乡国都邑师军营里宅邸山寺于至自]/g,
+    targetChar: '还',
+    pinyin: 'huán',
   },
 ];
 
@@ -1012,6 +1043,30 @@ async function callProviderCompletion(
  * to correct Classical & Modern Chinese polyphones and rare character readings, and persist per book.
  * Returns the number of corrections found.
  */
+/**
+ * Inline the local engine's ACTUAL current pinyin right next to each Chinese token (`词[pinyin]`)
+ * so the AI can truly audit and catch real mistakes (e.g. `瞆[guì]`, `还[hái]`) instead of guessing blindly.
+ */
+function annotateChunkWithCurrentPinyin(chunk: string, source: DynamicZhPinyinSource): string {
+  const occs = source.planChinese(chunk, { rankCutoff: 0 });
+  if (!occs.length) return chunk;
+  let out = '';
+  let cursor = 0;
+  for (const occ of occs) {
+    if (occ.start < cursor) continue;
+    if (occ.start > cursor) out += chunk.slice(cursor, occ.start);
+    out += `${chunk.slice(occ.start, occ.end)}[${occ.gloss}]`;
+    cursor = occ.end;
+  }
+  if (cursor < chunk.length) out += chunk.slice(cursor);
+  return out;
+}
+
+/**
+ * Review section text using the user's configured AI model (supporting all providers)
+ * by showing the model the ACTUAL current pinyin annotations (`词[pinyin]`) for diff-based proofreading,
+ * and persist verified corrections per book. Returns the number of corrections found.
+ */
 export async function correctSectionWithAI(
   text: string,
   source: DynamicZhPinyinSource,
@@ -1035,9 +1090,10 @@ export async function correctSectionWithAI(
   }
 
   const systemPrompt =
-    '你是教育部《普通话异读词审音表》《现代汉语词典》（第7版）与商务印书馆《古汉语常用字字典》（第5版）的权威现代及古代汉语审音专家。请根据文本实际体裁（现代白话文或文言文）精准审校易错读音。只输出合法的纯 JSON 数组，严禁输出任何多余说明或 Markdown 代码块。';
+    '你是教育部《普通话异读词审音表》《现代汉语词典》（第7版）与商务印书馆《古汉语常用字字典》（第5版）的权威现代及古代汉语审音专家。你的任务是逐字核对下面文本中方括号 `[...]` 里已标出的实际拼音，只挑出标错的地方并给出正确拼音。只输出合法的纯 JSON 数组，严禁输出任何多余说明或 Markdown 代码块。';
 
-  const chunks = splitIntoChunks(cleanText, 2800, 8);
+  // Smaller chunks (~1400 chars) give the LLM sharper attention so it doesn't skim over subtle polyphone errors
+  const chunks = splitIntoChunks(cleanText, 1400, 12);
   let totalCorrected = 0;
   const persistedAdditions: PersistedAiOverride[] = [];
   const formattedPatches: Array<{ word: string; context?: string; gloss: string }> = [];
@@ -1045,27 +1101,30 @@ export async function correctSectionWithAI(
   for (let i = 0; i < chunks.length; i++) {
     opts?.onChunkProgress?.(i + 1, chunks.length);
     const chunk = chunks[i]!;
-    const prompt = `请逐句审读以下文本，先判断它是【现代文】还是【文言文/古籍】，仅找出普通自动拼音工具容易标错的词并给出带声调符号的标准拼音：
+    const annotatedChunk = annotateChunkWithCurrentPinyin(chunk, source);
+    const prompt = `下面方括号 \`[...]\` 中是本地拼音引擎**实际标出的当前读音**。请你逐句核对每一个 \`[...]\` 里的拼音是否符合上下文语义：
 
-必须重点排查的四类易错读音：
-1. 【姓氏人名与地名专名】（现代书、小说、历史书极易错）：如姓氏「单 Shàn」「解 Xiè」「仇 Qiú」「查 Zhā」「区 Ōu」「任 Rén」「盖 Gě」「曾 Zēng」「朴 Piáo」「冼 Xiǎn」「华 Huà」「种 Chóng」；地名「六安 Lù ān」「铅山 Yán shān」「蔚县 Yù xiàn」「洪洞 Hóng tóng」「番禺 Pān yú」「大埔 Dà bù」「台州 Tāi zhōu」「会稽 Kuài jī」。
-2. 【现代语境多音词】：如「便宜」（价低 pián yi vs 方便/便宜行事 biàn yí）、「地道」（纯正 dì dao vs 地下通道 dì dào）、「大夫」（现代医生 dài fu vs 古代官职 dà fū）、「行/长/重/乐/弹/角/着/给/血/露」等依语境变音的词。
-3. 【文言文破读与通假字】（仅当文本为文言/引述古文时适用）：如「省」（审察反省 xǐng vs 减省官署 shěng）、「少」（年少 shào vs 多少 shǎo）、「好/恶」（喜爱 hào / 憎恶 wù / 疑问 wū）、「孝弟 tì」「乡原 yuàn」「句读 dòu」「一暴十寒 pù」「不亦说乎 yuè」「知者乐水 zhì/yào」「中节 zhòng」「经传 zhuàn」「千乘 shèng」「弱冠 guàn」「忖度 duó」「数见 shuò」「稽首 qǐ」。
-4. 【防误改原则】：现代白话文严格遵循《现代汉语词典》（第7版）现行统读规范（如「德行/品行」读 xíng，「说服」读 shuō fú），**严禁将现代白话里的普通词改成古音**！没有把握或本身不难的词不要输出。
+核对规则：
+1. **先看体裁**：现代白话文严格遵循《现代汉语词典》（第7版）现行统读规范，**严禁把现代白话里的普通词改成古音**；文言文/古籍/引述古文遵循《古汉语常用字字典》（第5版）。
+2. **重点捉虫**（检查 \`[...]\` 里是否标错）：
+   - 异体字/生僻人名/地名（如「蒯瞆」应读 kuǎi kuì 而非 guì；「单 Shàn」「解 Xiè」「六安 Lù ān」「铅山 Yán shān」「会稽 Kuài jī」）；
+   - 上下文多音字（如文言「既还/乃还/而还」表返回应读 huán 而非副词 hái；「省」表反省审察读 xǐng；「少」表年少读 shào；现代「便宜/地道/大夫/行/长/重/乐/着」）；
+   - 文言破读与通假字（「孝弟 tì」「句读 dòu」「好/恶 hào/wù/wū」「一暴十寒 pù」「不亦说乎 yuè」等）。
+3. **只输出真正标错的词**：如果 \`[...]\` 里的拼音已经正确，绝对不要输出！
 
-输出格式要求（纯 JSON 数组）：
-- \`word\`：需要校准的词或单字（优先 2~4 字固定词组如 \`"便宜"\`、\`"六安"\`、\`"省究"\`，单字务必配 \`context\`）；
-- \`context\`：原文中包含该 \`word\` 的 4~10 字原句片段（用于精准定位，防止误改同章其他不同读音的同字）；
-- \`pinyin\`：与 \`word\` 汉字数严格一一对应的带声调符号小写拼音，字间单空格分隔（如 \`"xǐng jiū"\`）；
-- \`gloss\`：简明释义（2~6 字，可选，现代常见词可省略）。
+输出格式（纯 JSON 数组）：
+- \`word\`：被标错的词或单字（纯汉字，不要带方括号或拼音）；
+- \`context\`：原文中（不含方括号和拼音）包含该 \`word\` 的 4~10 字原句片段，用于精准定位；
+- \`pinyin\`：与 \`word\` 汉字数严格一一对应的带声调符号小写拼音，字间单空格分隔；
+- \`gloss\`：简明释义（2~6 字，可选）。
 
 示例：
-[{"word": "六安", "context": "家住安徽六安", "pinyin": "lù ān"}, {"word": "省究", "context": "漫不省究", "pinyin": "xǐng jiū", "gloss": "审察穷究"}]
-若本段无任何易错多音字或专名，返回 []。
+[{"word": "蒯瞆", "context": "蒯瞆既还", "pinyin": "kuǎi kuì", "gloss": "卫庄公名"}, {"word": "还", "context": "蒯瞆既还", "pinyin": "huán", "gloss": "返回"}]
+若本段所有 \`[...]\` 注音均正确无误，返回 []。
 
-待审校文本：
+待逐字核对的当前注音文本：
 """
-${chunk}
+${annotatedChunk}
 """`;
 
     const outputText = await callProviderCompletion(provider, systemPrompt, prompt);

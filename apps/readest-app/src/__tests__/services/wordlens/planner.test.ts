@@ -220,6 +220,22 @@ describe('Classical Chinese (文言文) polyphone & contextual AI overrides', ()
     expect(map2.get('博闻强识')).toBe('bó wén qiáng zhì');
     expect(map2.get('法家拂士')).toBe('fǎ jiā bì shì');
     expect(map2.get('日知其所亡')).toBe('rì zhī qí suǒ wú');
+
+    // 王阳明心学 / 左传：蒯瞆 / 蒯聩 (kuǎi kuì) & 蒯瞆既还 (huán) vs modern 还是 (hái)
+    const kuaiSample = '蒯瞆既还，蒯聩乃还，他还是没回来。';
+    const occ3 = planGlosses(kuaiSample, src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 1),
+      cutZh: (t) => Array.from(t),
+    });
+    const map3 = new Map(occ3.map((o) => [o.word, o.gloss]));
+    expect(map3.get('蒯瞆')).toBe('kuǎi kuì');
+    expect(map3.get('蒯聩')).toBe('kuǎi kuì');
+    expect(map3.get('既还')).toBe('jì huán');
+    expect(map3.get('乃还')).toBe('nǎi huán');
+    // Modern "还是" must stay hái (not polluted by Classical huán rules!)
+    const modernHai = occ3.find((o) => o.word === '还' && o.start === kuaiSample.indexOf('还是'));
+    expect(modernHai?.gloss).toBe('hái');
   });
 
   it('preserves full-sentence polyphone disambiguation even when Jieba splits words into single characters', () => {
@@ -257,7 +273,7 @@ describe('Classical Chinese (文言文) polyphone & contextual AI overrides', ()
         yield '[{"word":"省究","context":"漫不省究","pinyin":"xǐng jiū","gloss":"省察穷究"}]';
       },
     }));
-    expect(receivedPrompt).toContain('漫不省究');
+    expect(receivedPrompt).toContain('漫不省究[màn bù xǐng jiū]');
     expect(count).toBe(1);
   });
 

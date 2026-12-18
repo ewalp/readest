@@ -1231,7 +1231,6 @@ const getRubyStyles = (viewSettings: ViewSettings) => {
      hint (#7880): Chromium 128+ makes <ruby> line-breakable, which splits words
      and hints across lines under overflow-wrap: break-word. */
   ruby.wl-gloss {
-    cursor: help;
     white-space: nowrap;
     ruby-align: center;
     ruby-position: over;

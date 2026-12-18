@@ -1,7 +1,6 @@
 import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS, LONG_HOLD_THRESHOLD } from '@/services/constants';
 import { eventDispatcher } from '@/utils/event';
 import type { ImageViewerGesture, ViewSettings } from '@/types/book';
-import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
 import { TURN_GESTURE_LEFT_INSET_ATTRIBUTE } from './brightnessGesture';
 import { hasReaderModal } from './readerOverlay';
 import { hasScrollRoomY } from './wheelGesture';
@@ -763,15 +762,6 @@ export const handleClick = (
     // mouse held on an image or table is the long press that opens the viewer.
     if (isLongHold) {
       if (heldMedia) window.postMessage({ type: 'iframe-open-media', bookKey, ...heldMedia }, '*');
-      return;
-    }
-
-    // Word Lens: tapping a glossed word looks it up in the dictionary. Checked
-    // after the drag/long-hold guards so only a clean single tap triggers it.
-    const glossWord = findGlossWord(element);
-    if (glossWord) {
-      const ruby = element?.closest('ruby.wl-gloss') ?? null;
-      eventDispatcher.dispatch('wordlens-dictionary', { bookKey, element: ruby, word: glossWord });
       return;
     }
 
