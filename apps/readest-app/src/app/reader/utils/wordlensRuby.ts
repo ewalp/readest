@@ -288,7 +288,7 @@ export const findGlossWord = (target: HTMLElement | null): string | null => {
  * Extract the section's original plain text WITHOUT modifying or clearing existing
  * `<ruby class="wl-gloss">` tags in the live DOM. Skips `<rt>`, `<rp>`, `<script>`, `<style>`.
  */
-export const extractCleanSectionText = (doc: Document): string => {
+export const extractCleanSectionText = (doc: Document, maxChars?: number): string => {
   const root = doc.body ?? doc.documentElement;
   if (!root) return '';
   let text = '';
@@ -309,8 +309,9 @@ export const extractCleanSectionText = (doc: Document): string => {
   });
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     text += (n as Text).data;
+    if (maxChars && text.length >= maxChars) break;
   }
-  return text;
+  return maxChars ? text.slice(0, maxChars) : text;
 };
 
 /** Read a `<ruby>` element's base text directly without cloning any DOM nodes. */

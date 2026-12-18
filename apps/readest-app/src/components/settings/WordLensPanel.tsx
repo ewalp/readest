@@ -74,6 +74,9 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
   const [progress, setProgress] = useState<number | null>(null);
   const [aiProofreading, setAiProofreading] = useState(false);
   const [aiProgress, setAiProgress] = useState<string>('');
+  const [aiLastCorrections, setAiLastCorrections] = useState<
+    Array<{ word: string; context?: string; gloss: string }>
+  >([]);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -437,6 +440,7 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
 
                   setAiProofreading(true);
                   setAiProgress('');
+                  setAiLastCorrections([]);
                   eventDispatcher.dispatch('toast', {
                     type: 'info',
                     message: _('AI 正在后台增量校对当前章，原有注音保持不变...'),
@@ -472,6 +476,11 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                           : [];
                     const level = (getViewSettings(bookKey) || viewSettings).wordLensLevel ?? 3;
                     let totalCorrected = 0;
+                    const collectedCorrections: Array<{
+                      word: string;
+                      context?: string;
+                      gloss: string;
+                    }> = [];
 
                     for (const { doc, index } of targetContents) {
                       if (!doc || !doc.isConnected) continue;
@@ -499,6 +508,7 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                       // Re-check document connectivity after async AI call (user may have turned page or closed book)
                       if (corrected > 0 && doc.isConnected) {
                         totalCorrected += corrected;
+                        collectedCorrections.push(...sectionPatches);
                         const sectionKey =
                           index !== undefined
                             ? String(index)
@@ -550,6 +560,10 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                       }
                     }
 
+                    if (mountedRef.current && collectedCorrections.length > 0) {
+                      setAiLastCorrections(collectedCorrections);
+                    }
+
                     eventDispatcher.dispatch('toast', {
                       type: 'success',
                       message:
@@ -582,6 +596,27 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                 )}
               </button>
             </SettingsRow>
+            {aiLastCorrections.length > 0 && (
+              <div className='border-base-300/60 bg-base-200/40 max-h-40 overflow-y-auto border-t px-4 py-2 text-xs'>
+                <div className='text-base-content/70 mb-1.5 font-medium'>
+                  {`${_('本次 AI 校准明细')}（${aiLastCorrections.length}）`}
+                </div>
+                <div className='space-y-1'>
+                  {aiLastCorrections.map((item, idx) => (
+                    <div
+                      key={`${item.word}-${item.context ?? ''}-${idx}`}
+                      className='flex flex-wrap items-baseline gap-x-2'
+                    >
+                      <span className='font-semibold'>{item.word}</span>
+                      <span className='text-primary'>{`→ ${item.gloss}`}</span>
+                      {item.context && (
+                        <span className='text-base-content/50'>{`（${item.context}）`}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <SettingsRow
               label={_('刷新注音缓存')}
               description={_('清空本书旧缓存并使用内置古今汉语审音引擎按章异步重新生成注音')}

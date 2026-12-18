@@ -15,7 +15,10 @@ vi.mock('@/utils/simplecc', () => ({
   runSimpleCC: vi.fn((text: string, variant: string) => `${variant}:${text}`),
 }));
 
-import { refreshSectionGlosses } from '@/app/reader/utils/wordlensSection';
+import {
+  refreshSectionGlosses,
+  invalidateSectionGlossCache,
+} from '@/app/reader/utils/wordlensSection';
 import {
   applyGlosses,
   applyGlossesAsync,
@@ -582,5 +585,31 @@ describe('Chinese built-in pinyin fast path, stable bookKey cache, and async chu
     expect(unmatched).toBe(248);
     expect(elapsed).toBeLessThan(150);
     expect(doc.querySelector('ruby.wl-gloss > rt')?.textContent).toBe('dài fu');
+  });
+
+  it('keeps Chinese detection intact on already-glossed EPUBs with wrong bookLang="en" metadata after AI proofreading refresh', async () => {
+    const doc = document.implementation.createHTMLDocument('en-meta-zh-book');
+    doc.body.innerHTML =
+      '<p>人见其少时，漫不省究，躯壳起念，默坐澄心，着实用功，痛自省责。先生曰：知行合一，致良知者，圣学之要也。</p>';
+    const vs = viewSettings({ wordLensLevel: 3, wordLensHintLang: '' });
+    const c = ctx({
+      bookKey: 'wym-en-meta-open1',
+      sectionIndex: 1,
+      bookLang: 'en', // Common broken EPUB metadata on Chinese books!
+      appLang: 'zh-CN',
+    });
+
+    // 1. Initial render: detects Chinese and injects <ruby><rt>latin pinyin</rt></ruby>
+    await refreshSectionGlosses(doc, vs, c);
+    const initialCount = doc.querySelectorAll('ruby.wl-gloss').length;
+    expect(initialCount).toBeGreaterThan(5);
+    expect(mockedLoad).not.toHaveBeenCalled();
+
+    // 2. Simulate AI proofreading finishing & re-running refreshSectionGlosses while <ruby><rt> are STILL in DOM:
+    //    `isPredominantlyChinese` MUST ignore <rt> Latin pinyin so it doesn't flip to 'en' and wipe all rubies!
+    invalidateSectionGlossCache(doc);
+    await refreshSectionGlosses(doc, vs, c);
+    expect(mockedLoad).not.toHaveBeenCalled();
+    expect(doc.querySelectorAll('ruby.wl-gloss').length).toBe(initialCount);
   });
 });

@@ -9,6 +9,7 @@ import {
   buildSectionTextModel,
   applyGlosses,
   clearGlosses,
+  extractCleanSectionText,
 } from '@/app/reader/utils/wordlensRuby';
 import { cutZh, isJiebaReady } from '@/utils/jieba';
 import { initSimpleCC, runSimpleCC } from '@/utils/simplecc';
@@ -89,9 +90,14 @@ export const invalidateSectionGlossCache = (doc?: Document): void => {
   inFlightSigMap.delete(doc);
 };
 
-/** Detect whether a document's text is predominantly Chinese (handles EPUBs with missing/wrong dc:language metadata like 'en' or 'und'). */
+/**
+ * Detect whether a document's text is predominantly Chinese (handles EPUBs with missing/wrong
+ * dc:language metadata like 'en' or 'und'). Uses `extractCleanSectionText` to exclude `<rt>`
+ * pinyin annotations — otherwise an already-glossed Chinese document (1 Hanzi + 4-6 Latin
+ * pinyin chars inside `<rt>`) would drop below the 30% Hanzi ratio and falsely flip to `'en'`!
+ */
 const isPredominantlyChinese = (doc: Document): boolean => {
-  const sample = (doc.body ?? doc.documentElement)?.textContent?.replace(/\s+/g, '').slice(0, 500) ?? '';
+  const sample = extractCleanSectionText(doc, 1200).replace(/\s+/g, '').slice(0, 500);
   if (sample.length < 10) return false;
   const hanMatches = sample.match(/[\u4e00-\u9fff]/g);
   return !!hanMatches && hanMatches.length >= 10 && hanMatches.length / sample.length >= 0.3;
