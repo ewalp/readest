@@ -204,6 +204,22 @@ describe('Classical Chinese (文言文) polyphone & contextual AI overrides', ()
     expect(map.get('句读')).toBe('jù dòu');
     expect(map.get('稽首')).toBe('qǐ shǒu');
     expect(map.get('会稽')).toBe('kuài jī');
+
+    const chuanxilu =
+      '躯壳起念，默坐澄心，着实用功，痛自省责。博闻强识，法家拂士，日知其所亡。';
+    const occ2 = planGlosses(chuanxilu, src, {
+      sourceLang: 'zh',
+      rankCutoff: getRankCutoff('zh', 6),
+      cutZh: (t) => Array.from(t),
+    });
+    const map2 = new Map(occ2.map((o) => [o.word, o.gloss]));
+    expect(map2.get('躯壳')).toBe('qū qiào');
+    expect(map2.get('默坐澄心')).toBe('mò zuò chéng xīn');
+    expect(map2.get('着实')).toBe('zhuó shí');
+    expect(map2.get('痛自省责')).toBe('tòng zì xǐng zé');
+    expect(map2.get('博闻强识')).toBe('bó wén qiáng zhì');
+    expect(map2.get('法家拂士')).toBe('fǎ jiā bì shì');
+    expect(map2.get('日知其所亡')).toBe('rì zhī qí suǒ wú');
   });
 
   it('preserves full-sentence polyphone disambiguation even when Jieba splits words into single characters', () => {

@@ -3,6 +3,10 @@ import { GlossOccurrence } from './types';
 const DB_NAME_PREFIX = 'readest-wordlens-';
 const STORE_NAME = 'section_glosses';
 const DB_VERSION = 1;
+const CACHE_SCHEMA = 'v3';
+
+/** Strip the per-open `-${uniqueId()}` suffix from `bookKey` so caches persist across re-entering a book. */
+export const toStableBookHash = (bookKey: string): string => bookKey.split('-')[0] || bookKey;
 
 export interface SectionGlossData {
   sectionKey: string;
@@ -16,10 +20,11 @@ class WordLensDB {
   private dbs = new Map<string, IDBDatabase>();
 
   private async openDB(bookKey: string): Promise<IDBDatabase> {
-    if (this.dbs.has(bookKey)) return this.dbs.get(bookKey)!;
+    const hash = toStableBookHash(bookKey);
+    if (this.dbs.has(hash)) return this.dbs.get(hash)!;
 
     return new Promise((resolve, reject) => {
-      const dbName = `${DB_NAME_PREFIX}${bookKey}`;
+      const dbName = `${DB_NAME_PREFIX}${hash}`;
       const request = indexedDB.open(dbName, DB_VERSION);
 
       request.onerror = () => reject(request.error);
@@ -34,7 +39,7 @@ class WordLensDB {
 
       request.onsuccess = () => {
         const db = request.result;
-        this.dbs.set(bookKey, db);
+        this.dbs.set(hash, db);
         resolve(db);
       };
     });
@@ -46,11 +51,12 @@ class WordLensDB {
     level: number,
   ): Promise<GlossOccurrence[] | null> {
     try {
-      const db = await this.openDB(bookKey);
+      const hash = toStableBookHash(bookKey);
+      const db = await this.openDB(hash);
       return new Promise((resolve) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
-        const fullKey = `${bookKey}::${sectionKey}::${level}`;
+        const fullKey = `${CACHE_SCHEMA}::${hash}::${sectionKey}::${level}`;
         const req = store.get(fullKey);
 
         req.onsuccess = () => {
@@ -71,14 +77,15 @@ class WordLensDB {
     occurrences: GlossOccurrence[],
   ): Promise<void> {
     try {
-      const db = await this.openDB(bookKey);
+      const hash = toStableBookHash(bookKey);
+      const db = await this.openDB(hash);
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        const fullKey = `${bookKey}::${sectionKey}::${level}`;
+        const fullKey = `${CACHE_SCHEMA}::${hash}::${sectionKey}::${level}`;
         const entry: SectionGlossData = {
           sectionKey: fullKey,
-          bookKey,
+          bookKey: hash,
           level,
           occurrences,
           updatedAt: Date.now(),
@@ -93,14 +100,15 @@ class WordLensDB {
   }
 
   async clearBook(bookKey: string): Promise<void> {
-    if (this.dbs.has(bookKey)) {
+    const hash = toStableBookHash(bookKey);
+    if (this.dbs.has(hash)) {
       try {
-        this.dbs.get(bookKey)?.close();
+        this.dbs.get(hash)?.close();
       } catch {}
-      this.dbs.delete(bookKey);
+      this.dbs.delete(hash);
     }
     return new Promise((resolve) => {
-      const req = indexedDB.deleteDatabase(`${DB_NAME_PREFIX}${bookKey}`);
+      const req = indexedDB.deleteDatabase(`${DB_NAME_PREFIX}${hash}`);
       req.onsuccess = () => resolve();
       req.onerror = () => resolve();
     });

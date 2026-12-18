@@ -16,7 +16,13 @@ vi.mock('@/utils/simplecc', () => ({
 }));
 
 import { refreshSectionGlosses } from '@/app/reader/utils/wordlensSection';
-import { applyGlosses, buildSectionTextModel, clearGlosses } from '@/app/reader/utils/wordlensRuby';
+import {
+  applyGlosses,
+  applyGlossesAsync,
+  buildSectionTextModel,
+  clearGlosses,
+} from '@/app/reader/utils/wordlensRuby';
+import { toStableBookHash } from '@/services/wordlens/wordlensDB';
 import { loadGlossIndex } from '@/services/wordlens/glossPacks';
 import type { GlossIndex } from '@/services/wordlens/glossIndex';
 import { runSimpleCC } from '@/utils/simplecc';
@@ -316,5 +322,79 @@ describe('clearing hints', () => {
     clearGlosses(doc);
     expect(p.childNodes.length).toBe(1);
     expect(p.textContent).toBe('The quick fox');
+  });
+});
+
+describe('Chinese built-in pinyin fast path, stable bookKey cache, and async chunking', () => {
+  it('strips per-open random bookKey suffix so caches survive closing and re-entering a book', () => {
+    expect(toStableBookHash('8f9a1b2c3d4e-X7kP9q')).toBe('8f9a1b2c3d4e');
+    expect(toStableBookHash('8f9a1b2c3d4e-M2nL5r')).toBe('8f9a1b2c3d4e');
+    expect(toStableBookHash('8f9a1b2c3d4e')).toBe('8f9a1b2c3d4e');
+  });
+
+  it('renders Classical Chinese pinyin directly without blocking on overseas CDN manifest fetch', async () => {
+    const doc = document.implementation.createHTMLDocument('zh-fast');
+    doc.body.innerHTML = '<p>人见其少时，漫不省究，躯壳执着。</p>';
+    await refreshSectionGlosses(
+      doc,
+      viewSettings({ wordLensLevel: 3, wordLensHintLang: '' }),
+      ctx({ bookKey: 'wangyangming-open1', bookLang: 'zh-CN', appLang: 'zh-CN' }),
+    );
+    // Must NEVER touch loadGlossIndex (cdn.readest.com) for zh -> zh
+    expect(mockedLoad).not.toHaveBeenCalled();
+    const rubies = [...doc.querySelectorAll('ruby.wl-gloss')].map((r) => {
+      const rt = r.querySelector('rt')?.textContent ?? '';
+      const base = (r.textContent ?? '').slice(0, (r.textContent ?? '').length - rt.length);
+      return `${base}:${rt}`;
+    });
+    expect(rubies).toContain('人见其少时:rén jiàn qí shào shí');
+    expect(rubies).toContain('漫不省究:màn bù xǐng jiū');
+    expect(rubies).toContain('躯壳:qū qiào');
+  });
+
+  it('streams >350 occurrences across animation frames in applyGlossesAsync without corrupting offsets', async () => {
+    const doc = document.implementation.createHTMLDocument('async-chunk');
+    const words = Array.from({ length: 420 }, (_, i) => `词${String(i).padStart(3, '0')}`);
+    doc.body.innerHTML = `<p>${words.join(' ')}</p>`;
+    const model = buildSectionTextModel(doc);
+    const occurrences = words.map((w, idx) => {
+      const start = idx * 5; // 4 chars + 1 space
+      return { start, end: start + 4, word: w, gloss: `g${idx}` };
+    });
+
+    const finished = await applyGlossesAsync(doc, model, occurrences, () => true, 100, 0);
+    expect(finished).toBe(true);
+    const rubies = doc.querySelectorAll('ruby.wl-gloss');
+    expect(rubies.length).toBe(420);
+    expect(rubies[0]?.querySelector('rt')?.textContent).toBe('g0');
+    expect(rubies[419]?.querySelector('rt')?.textContent).toBe('g419');
+  });
+
+  it('aborts applyGlossesAsync cleanly when superseded mid-chapter', async () => {
+    const doc = document.implementation.createHTMLDocument('async-abort');
+    const words = Array.from({ length: 200 }, (_, i) => `字${String(i).padStart(3, '0')}`);
+    doc.body.innerHTML = `<p>${words.join(' ')}</p>`;
+    const model = buildSectionTextModel(doc);
+    const occurrences = words.map((w, idx) => ({
+      start: idx * 5,
+      end: idx * 5 + 4,
+      word: w,
+      gloss: `g${idx}`,
+    }));
+
+    let calls = 0;
+    const finished = await applyGlossesAsync(
+      doc,
+      model,
+      occurrences,
+      () => {
+        calls++;
+        return calls === 1; // Allow initial batch, abort on first rAF frame
+      },
+      50,
+      0,
+    );
+    expect(finished).toBe(false);
+    expect(doc.querySelectorAll('ruby.wl-gloss').length).toBe(50);
   });
 });

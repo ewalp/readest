@@ -405,141 +405,51 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
       <BoxedList title={_('Data')}>
         {renderDataPackRow()}
         {(bookSource === 'zh' || !bookSource || isCJKEnv()) && (
-          <>
-            <SettingsRow
-              label={_('全本注音生成')}
-              description={_('清空旧缓存并使用本地极速引擎为本书当前级别生成最新注音与释义')}
+          <SettingsRow
+            label={_('刷新注音缓存')}
+            description={_('清空本书旧缓存并使用内置古今汉语审音引擎按章异步重新生成注音')}
+            disabled={!wordLensEnabled}
+          >
+            <button
+              type='button'
               disabled={!wordLensEnabled}
-            >
-              <button
-                type='button'
-                disabled={!wordLensEnabled}
-                onClick={async () => {
-                  eventDispatcher.dispatch('toast', {
-                    type: 'info',
-                    message: _('正在清空旧缓存并重新生成全本注音...'),
-                  });
-                  const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
-                  await wordLensDB.clearBook(bookKey);
+              onClick={async () => {
+                eventDispatcher.dispatch('toast', {
+                  type: 'info',
+                  message: _('正在刷新当前章节注音...'),
+                });
+                const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
+                await wordLensDB.clearBook(bookKey);
 
-                  const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
-                    '@/app/reader/utils/wordlensSection'
-                  );
-                  const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
-                  const foliateView = useReaderStore.getState().getView(bookKey);
-                  const contents = foliateView?.renderer?.getContents?.() || [];
-                  for (const { doc, index } of contents) {
-                    if (doc && appService) {
-                      clearGlosses(doc, true);
-                      invalidateSectionGlossCache(doc);
-                      await refreshSectionGlosses(doc, viewSettings, {
-                        appService,
-                        bookKey,
-                        sectionIndex: index,
-                        bookLang: bookData?.book?.primaryLanguage,
-                        appLang,
-                      });
-                    }
-                  }
-                  eventDispatcher.dispatch('toast', {
-                    type: 'success',
-                    message: _('全本注音与释义刷新完成！'),
-                  });
-                }}
-                className='btn btn-contrast btn-sm shrink-0'
-              >
-                {_('生成/刷新')}
-              </button>
-            </SettingsRow>
-            <SettingsRow
-              label={_('AI 注音优化')}
-              description={_('使用配置的 AI 大模型对当前及全书多音字进行语境校对并就地持久化')}
-              disabled={!wordLensEnabled}
-            >
-              <button
-                type='button'
-                disabled={!wordLensEnabled}
-                onClick={async () => {
-                  eventDispatcher.dispatch('toast', {
-                    type: 'info',
-                    message: _('正在启动 AI 语境多音字校对...'),
-                  });
-
-                  try {
-                    const { useSettingsStore } = await import('@/store/settingsStore');
-                    const { getAIProvider } = await import('@/services/ai/providers');
-                    const { correctSectionWithAI, DynamicZhPinyinSource } = await import(
-                      '@/services/wordlens/zhPinyinSource'
-                    );
-                    const aiSettings = useSettingsStore.getState().settings?.aiSettings;
-                    if (!aiSettings?.enabled) {
-                      eventDispatcher.dispatch('toast', {
-                        type: 'warning',
-                        message: _('请先在设置中启用并配置 AI 服务'),
-                      });
-                      return;
-                    }
-
-                    const source = new DynamicZhPinyinSource(undefined, bookKey);
-                    const foliateView = useReaderStore.getState().getView(bookKey);
-                    const contents = foliateView?.renderer?.getContents?.() || [];
-                    const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
-                    await wordLensDB.clearBook(bookKey);
-                    const { buildSectionTextModel, clearGlosses } = await import(
-                      '@/app/reader/utils/wordlensRuby'
-                    );
-                    const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
-                      '@/app/reader/utils/wordlensSection'
-                    );
-                    let totalCorrected = 0;
-                    for (const { doc, index } of contents) {
-                      if (doc) {
-                        // CRITICAL: unwrap existing <ruby class="wl-gloss"> FIRST!
-                        // buildSectionTextModel skips <ruby> descendants; calling it before
-                        // clearGlosses would strip out all annotated Chinese characters!
-                        clearGlosses(doc, true);
-                        invalidateSectionGlossCache(doc);
-                        const model = buildSectionTextModel(doc);
-                        totalCorrected += await correctSectionWithAI(
-                          model.text,
-                          source,
-                          () => getAIProvider(aiSettings),
-                          { bookKey },
-                        );
-
-                        if (appService) {
-                          await refreshSectionGlosses(doc, viewSettings, {
-                            appService,
-                            bookKey,
-                            sectionIndex: index,
-                            bookLang: bookData?.book?.primaryLanguage,
-                            appLang,
-                          });
-                        }
-                      }
-                    }
-
-                    eventDispatcher.dispatch('toast', {
-                      type: 'success',
-                      message:
-                        totalCorrected > 0
-                          ? `${_('AI 多音字校对完成并已就地更新！')}（共校准 ${totalCorrected} 处）`
-                          : _('AI 审校完成：当前章节注音均准确无误！'),
-                    });
-                  } catch (e) {
-                    console.error('AI correction failed:', e);
-                    eventDispatcher.dispatch('toast', {
-                      type: 'error',
-                      message: _('AI 校对失败，请检查网络或模型配置'),
+                const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
+                  '@/app/reader/utils/wordlensSection'
+                );
+                const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
+                const foliateView = useReaderStore.getState().getView(bookKey);
+                const contents = foliateView?.renderer?.getContents?.() || [];
+                for (const { doc, index } of contents) {
+                  if (doc && appService) {
+                    clearGlosses(doc, true);
+                    invalidateSectionGlossCache(doc);
+                    await refreshSectionGlosses(doc, viewSettings, {
+                      appService,
+                      bookKey,
+                      sectionIndex: index,
+                      bookLang: bookData?.book?.primaryLanguage,
+                      appLang,
                     });
                   }
-                }}
-                className='btn btn-ghost btn-sm eink-bordered shrink-0'
-              >
-                {_('AI 优化')}
-              </button>
-            </SettingsRow>
-          </>
+                }
+                eventDispatcher.dispatch('toast', {
+                  type: 'success',
+                  message: _('当前章节注音刷新完成！'),
+                });
+              }}
+              className='btn btn-contrast btn-sm shrink-0'
+            >
+              {_('刷新注音')}
+            </button>
+          </SettingsRow>
         )}
         <SettingsSwitchRow
           label={_('Auto-download')}

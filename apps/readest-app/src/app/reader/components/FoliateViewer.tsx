@@ -727,12 +727,13 @@ const FoliateViewer: React.FC<{
         manageDialogueHighlight(detail.doc, viewSettings);
       }
 
-      // Trigger immediate Word Lens gloss rendering on section doc load
-      if (viewSettings?.wordLensEnabled && appService && !bookData?.isFixedLayout) {
-        const bookLang = bookData.book?.primaryLanguage;
+      // Trigger immediate Word Lens gloss rendering on section doc load (read live viewSettings!)
+      const liveVs = getViewSettings(bookKey) ?? viewSettings;
+      if (liveVs?.wordLensEnabled && appService && !bookData?.isFixedLayout) {
+        const bookLang = getBookData(bookKey)?.book?.primaryLanguage ?? bookData?.book?.primaryLanguage;
         void refreshSectionGlosses(
           detail.doc,
-          viewSettings,
+          liveVs,
           buildWordLensCtx(bookLang, detail.index),
         );
       }
@@ -1233,6 +1234,19 @@ const FoliateViewer: React.FC<{
         setPreviewMode(bookKey, true);
       }
       setViewInited(bookKey, true);
+      // Ensure Word Lens annotations render immediately on initial book open / re-entry:
+      // `view.init` loads the initial section before `useFoliateEvents` has re-bound to `viewRef.current`.
+      const initVs = getViewSettings(bookKey);
+      const isFixed = bookDoc.rendition?.layout === 'pre-paginated' || !!bookData?.isFixedLayout;
+      if (initVs?.wordLensEnabled && appService && !isFixed) {
+        const bookLang = getBookData(bookKey)?.book?.primaryLanguage ?? bookData?.book?.primaryLanguage;
+        const initContents = view.renderer?.getContents?.() || [];
+        for (const { doc, index } of initContents) {
+          if (doc) {
+            void refreshSectionGlosses(doc, initVs, buildWordLensCtx(bookLang, index));
+          }
+        }
+      }
       if (overrideLocation && searchParams?.get('highlight') === 'search') {
         librarySearchHighlightTimerRef.current = await showTransientHighlight(
           view,
@@ -1488,6 +1502,7 @@ const FoliateViewer: React.FC<{
     viewSettings?.applyThemeToPDF,
   ]);
 
+  const viewInited = useReaderStore((s) => s.viewStates[bookKey]?.inited ?? false);
   useEffect(() => {
     const contents = viewRef.current?.renderer?.getContents?.() || [];
     const vs = getViewSettings(bookKey);
@@ -1507,6 +1522,7 @@ const FoliateViewer: React.FC<{
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    viewInited,
     viewSettings?.wordLensEnabled,
     viewSettings?.wordLensLevel,
     viewSettings?.wordLensHintLang,

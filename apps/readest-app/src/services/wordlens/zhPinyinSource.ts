@@ -34,6 +34,9 @@ export const CLASSICAL_POLYPHONE_DICT: Record<string, string> = {
   // 1. 【省】 xǐng（察看、审察、反省、醒悟、问候探视）vs shěng（减省、官署）
   漫不省究: 'màn bù xǐng jiū',
   省察克治: 'xǐng chá kè zhì',
+  痛自省责: 'tòng zì xǐng zé',
+  随事省察: 'suí shì xǐng chá',
+  不自省察: 'bù zì xǐng chá',
   反躬自省: 'fǎn gōng zì xǐng',
   吾日三省: 'wú rì sān xǐng',
   三省吾身: 'sān xǐng wú shēn',
@@ -221,6 +224,35 @@ export const CLASSICAL_POLYPHONE_DICT: Record<string, string> = {
   陟罚臧否: 'zhì fá zāng pǐ',
   否泰: 'pǐ tài',
   否极泰来: 'pǐ jí tài lái',
+  躯壳: 'qū qiào',
+  默坐澄心: 'mò zuò chéng xīn',
+  澄心: 'chéng xīn',
+  着实: 'zhuó shí',
+  着落: 'zhuó luò',
+  执着: 'zhí zhuó',
+  倚着: 'yǐ zhuó',
+  粘着: 'nián zhuó',
+  着意: 'zhuó yì',
+  着力: 'zhuó lì',
+  切己: 'qiè jǐ',
+  间断: 'jiàn duàn',
+  博闻强识: 'bó wén qiáng zhì',
+  默而识之: 'mò ér zhì zhī',
+  法家拂士: 'fǎ jiā bì shì',
+  曾益: 'zēng yì',
+  曾不能: 'zēng bù néng',
+  曾不若: 'zēng bù ruò',
+  日知其所亡: 'rì zhī qí suǒ wú',
+  亡以应: 'wú yǐ yìng',
+  诲女知之乎: 'huì rǔ zhī zhī hū',
+  其真无马邪: 'qí zhēn wú mǎ yé',
+  其正色邪: 'qí zhèng sè yé',
+  是邪非邪: 'shì yé fēi yé',
+  赋比兴: 'fù bǐ xìng',
+  比兴: 'bǐ xìng',
+  玩物丧志: 'wán wù sàng zhì',
+  得丧: 'dé sàng',
+  王侯将相宁有种乎: 'wáng hóu jiàng xiàng nìng yǒu zhǒng hū',
 
   // 6. 【大夫】古代官职读 dà fū（严格区分现代医生 dài fu）
   士大夫: 'shì dà fū',
@@ -542,8 +574,9 @@ const aiContextualCache: Array<{ word: string; context: string; pinyin: string; 
 /** Load persisted AI overrides for a book into memory caches so they survive app restarts. */
 export function loadPersistedAiOverrides(bookKey?: string): void {
   if (!bookKey || typeof localStorage === 'undefined') return;
+  const bookHash = bookKey.split('-')[0] || bookKey;
   try {
-    const raw = localStorage.getItem(`${AI_OVERRIDE_STORAGE_PREFIX}${bookKey}`);
+    const raw = localStorage.getItem(`${AI_OVERRIDE_STORAGE_PREFIX}${bookHash}`);
     if (!raw) return;
     const list = JSON.parse(raw) as PersistedAiOverride[];
     if (!Array.isArray(list)) return;
@@ -575,8 +608,9 @@ export function loadPersistedAiOverrides(bookKey?: string): void {
 
 function savePersistedAiOverrides(bookKey: string, additions: PersistedAiOverride[]): void {
   if (!bookKey || !additions.length || typeof localStorage === 'undefined') return;
+  const bookHash = bookKey.split('-')[0] || bookKey;
   try {
-    const key = `${AI_OVERRIDE_STORAGE_PREFIX}${bookKey}`;
+    const key = `${AI_OVERRIDE_STORAGE_PREFIX}${bookHash}`;
     const existingRaw = localStorage.getItem(key);
     const existing: PersistedAiOverride[] = existingRaw ? JSON.parse(existingRaw) : [];
     const merged = Array.isArray(existing) ? [...existing] : [];

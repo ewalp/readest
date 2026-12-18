@@ -5,7 +5,12 @@ import { canTokenizeSource, getRankCutoff } from '@/services/wordlens/difficulty
 import { loadGlossIndex } from '@/services/wordlens/glossPacks';
 import { planGlosses } from '@/services/wordlens/planner';
 import type { GlossSource, VocabularyMarks } from '@/services/wordlens/types';
-import { buildSectionTextModel, applyGlosses, clearGlosses } from '@/app/reader/utils/wordlensRuby';
+import {
+  buildSectionTextModel,
+  applyGlosses,
+  applyGlossesAsync,
+  clearGlosses,
+} from '@/app/reader/utils/wordlensRuby';
 import { cutZh, isJiebaReady } from '@/utils/jieba';
 import { initSimpleCC, runSimpleCC } from '@/utils/simplecc';
 
@@ -140,6 +145,7 @@ export const refreshSectionGlosses = async (
     if (!hint) return;
 
     const level = viewSettings.wordLensLevel ?? 3;
+    const bookHash = ctx.bookKey?.split('-')[0] || ctx.bookKey;
     const sectionIndex =
       ctx.sectionIndex !== undefined
         ? String(ctx.sectionIndex)
@@ -148,35 +154,50 @@ export const refreshSectionGlosses = async (
           doc.location?.href ||
           '0';
 
-    // 1. FAST PATH: If already cached in IndexedDB, apply immediately in 0ms without loading gloss packs or segmenters!
-    if (ctx.bookKey) {
+    // 1. FAST PATH: If already cached in IndexedDB (keyed by stable bookHash!), apply without recomputing!
+    if (bookHash) {
       try {
         const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
-        const cached = await wordLensDB.getSectionGlosses(ctx.bookKey, sectionIndex, level);
+        const cached = await wordLensDB.getSectionGlosses(bookHash, sectionIndex, level);
         if (cached && cached.length) {
           if (refreshGen.get(doc) === myGen) {
             clearGlosses(doc);
             const model = buildSectionTextModel(doc);
-            applyGlosses(doc, model, cached);
-            appliedLevelMap.set(doc, level);
+            const finished = await applyGlossesAsync(
+              doc,
+              model,
+              cached,
+              () => refreshGen.get(doc) === myGen,
+            );
+            if (finished) {
+              appliedLevelMap.set(doc, level);
+              ctx.onGlossesChanged?.();
+            }
           }
-          return; // Instant 0ms return from local database cache!
+          return;
         }
       } catch {
         // Fallback to initial calculation if DB read fails
       }
     }
 
-    // 2. SLOW PATH (First load only): Load dictionary pack / Jieba / AI source
-    let index: GlossSource | null = await loadGlossIndex(ctx.appService, source, hint, {
-      onProgress: ctx.onProgress,
-      allowDownload: ctx.allowDownload,
-    });
-    if (refreshGen.get(doc) !== myGen) return; // a newer refresh superseded us
-    if (!index && source === 'zh') {
+    // 2. COMPUTE PATH: For zh -> zh (built-in Classical & Modern pinyin engine), NEVER wait on overseas CDN manifest!
+    let index: GlossSource | null = null;
+    if (source === 'zh' && hint === 'zh') {
       const { DynamicZhPinyinSource } = await import('@/services/wordlens/zhPinyinSource');
-      index = new DynamicZhPinyinSource(undefined, ctx.bookKey);
+      index = new DynamicZhPinyinSource(undefined, bookHash);
+    } else {
+      index = await loadGlossIndex(ctx.appService, source, hint, {
+        onProgress: ctx.onProgress,
+        allowDownload: ctx.allowDownload,
+      });
+      if (refreshGen.get(doc) !== myGen) return; // a newer refresh superseded us
+      if (!index && source === 'zh') {
+        const { DynamicZhPinyinSource } = await import('@/services/wordlens/zhPinyinSource');
+        index = new DynamicZhPinyinSource(undefined, bookHash);
+      }
     }
+    if (refreshGen.get(doc) !== myGen) return;
     // Without a pack, only Learning words with a saved hint can be drawn.
     if (!index && !ctx.vocabulary?.learning.size) return;
     if (source === 'zh' && !isJiebaReady()) {
@@ -186,13 +207,14 @@ export const refreshSectionGlosses = async (
       } catch {
         // Continue if jieba initialization fails
       }
+      if (refreshGen.get(doc) !== myGen) return;
     }
     const zhVariant = glossChineseVariant(hintTag);
     if (zhVariant) {
       await initSimpleCC();
       if (refreshGen.get(doc) !== myGen) return;
     }
-    const apply = () => {
+    const apply = async () => {
       if (refreshGen.get(doc) !== myGen) return;
       const model = buildSectionTextModel(doc);
       const occ = planGlosses(model.text, index ?? NO_PACK, {
@@ -205,26 +227,41 @@ export const refreshSectionGlosses = async (
       });
       if (zhVariant) for (const o of occ) o.gloss = runSimpleCC(o.gloss, zhVariant);
       if (occ.length) {
-        applyGlosses(doc, model, occ);
-        appliedLevelMap.set(doc, level);
-        ctx.onGlossesChanged?.();
-        if (ctx.bookKey && source === 'zh') {
+        if (occ.length <= 350) {
+          applyGlosses(doc, model, occ);
+          appliedLevelMap.set(doc, level);
+          ctx.onGlossesChanged?.();
+        } else {
+          const finished = await applyGlossesAsync(
+            doc,
+            model,
+            occ,
+            () => refreshGen.get(doc) === myGen,
+          );
+          if (!finished) return;
+          appliedLevelMap.set(doc, level);
+          ctx.onGlossesChanged?.();
+        }
+        if (bookHash && source === 'zh') {
           import('@/services/wordlens/wordlensDB')
             .then(({ wordLensDB }) => {
-              wordLensDB.saveSectionGlosses(ctx.bookKey!, sectionIndex, level, occ).catch(() => {});
+              wordLensDB.saveSectionGlosses(bookHash, sectionIndex, level, occ).catch(() => {});
             })
             .catch(() => {});
         }
       }
     };
     // The reader may have selected text while the pack loaded.
-    whenSelectionClears(doc, () => {
-      try {
-        apply();
-      } catch (err) {
-        console.warn('[wordlens] refresh failed', err);
-      }
-    });
+    if (!hasLiveSelection(doc)) {
+      pendingUntilClear.delete(doc);
+      await apply();
+    } else {
+      whenSelectionClears(doc, () => {
+        void apply().catch((err) => {
+          console.warn('[wordlens] refresh failed', err);
+        });
+      });
+    }
   } catch (err) {
     console.warn('[wordlens] refresh failed', err);
   }

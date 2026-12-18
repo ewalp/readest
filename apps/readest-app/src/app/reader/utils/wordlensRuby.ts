@@ -82,6 +82,25 @@ const occurrenceRange = (
   return range;
 };
 
+const insertSingleRuby = (doc: Document, model: SectionTextModel, occ: GlossOccurrence): void => {
+  const range = occurrenceRange(doc, model, occ);
+  if (!range) return;
+  try {
+    const ruby = doc.createElement('ruby');
+    ruby.className = GLOSS_CLASS;
+    ruby.setAttribute('cfi-skip', '');
+    const rt = doc.createElement('rt');
+    rt.setAttribute('cfi-inert', '');
+    rt.textContent = occ.gloss;
+    const word = range.extractContents();
+    ruby.appendChild(word);
+    ruby.appendChild(rt);
+    range.insertNode(ruby);
+  } catch {
+    // Range became invalid; skip safely
+  }
+};
+
 /** Wrap each occurrence as <ruby class=wl-gloss cfi-skip>word<rt cfi-inert>gloss</rt></ruby>. */
 export const applyGlosses = (
   doc: Document,
@@ -91,23 +110,59 @@ export const applyGlosses = (
   if (!occurrences.length) return;
   const sorted = [...occurrences].sort((a, b) => b.start - a.start);
   for (const occ of sorted) {
-    const range = occurrenceRange(doc, model, occ);
-    if (!range) continue;
-    try {
-      const ruby = doc.createElement('ruby');
-      ruby.className = GLOSS_CLASS;
-      ruby.setAttribute('cfi-skip', '');
-      const rt = doc.createElement('rt');
-      rt.setAttribute('cfi-inert', '');
-      rt.textContent = occ.gloss;
-      const word = range.extractContents();
-      ruby.appendChild(word);
-      ruby.appendChild(rt);
-      range.insertNode(ruby);
-    } catch {
-      // Range became invalid; skip safely
-    }
+    insertSingleRuby(doc, model, occ);
   }
+};
+
+/**
+ * Time-sliced non-blocking <ruby> injection for large chapters (e.g. 10,000+ chars in Classical books).
+ * Processes strictly back-to-front (`b.start - a.start`) so unvisited lower offsets in `model` remain
+ * valid across animation frames, painting an initial batch immediately and yielding every ~8ms.
+ */
+export const applyGlossesAsync = async (
+  doc: Document,
+  model: SectionTextModel,
+  occurrences: GlossOccurrence[],
+  shouldContinue: () => boolean,
+  initialBatch = 350,
+  frameBudgetMs = 8,
+  minBatchPerFrame = 80,
+): Promise<boolean> => {
+  if (!occurrences.length) return false;
+  if (occurrences.length <= initialBatch || typeof requestAnimationFrame === 'undefined') {
+    if (!shouldContinue()) return false;
+    applyGlosses(doc, model, occurrences);
+    return true;
+  }
+
+  const sorted = [...occurrences].sort((a, b) => b.start - a.start);
+  let idx = 0;
+
+  // 1. Paint an immediate batch so the visible viewport has annotations on the first frame
+  if (!shouldContinue()) return false;
+  const firstEnd = Math.min(initialBatch, sorted.length);
+  while (idx < firstEnd) {
+    insertSingleRuby(doc, model, sorted[idx]!);
+    idx++;
+  }
+
+  // 2. Stream remaining occurrences across animation frames without blocking UI interaction
+  while (idx < sorted.length) {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (!shouldContinue()) return false;
+    const deadline = performance.now() + frameBudgetMs;
+    let frameCount = 0;
+    do {
+      insertSingleRuby(doc, model, sorted[idx]!);
+      idx++;
+      frameCount++;
+    } while (
+      idx < sorted.length &&
+      (frameCount < minBatchPerFrame || performance.now() < deadline)
+    );
+  }
+
+  return true;
 };
 
 /**
