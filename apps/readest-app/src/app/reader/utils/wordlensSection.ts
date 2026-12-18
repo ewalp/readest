@@ -123,7 +123,7 @@ export const refreshSectionGlosses = async (
     // 1. Dedupe: if this document ALREADY has glosses applied for the exact same settings,
     //    or an identical refresh is already in flight, bail immediately WITHOUT clearing or cancelling!
     if (viewSettings.wordLensEnabled && source === 'zh') {
-      if (appliedSigMap.get(doc) === sig && doc.querySelectorAll('.wl-gloss').length > 0) {
+      if (appliedSigMap.get(doc) === sig) {
         return;
       }
       if (inFlightSigMap.get(doc) === sig) {
@@ -268,9 +268,9 @@ export const refreshSectionGlosses = async (
             })
             .catch(() => {});
         }
-      } else if (removed) {
-        appliedSigMap.delete(doc);
-        ctx.onGlossesChanged?.();
+      } else {
+        appliedSigMap.set(doc, sig);
+        if (removed) ctx.onGlossesChanged?.();
       }
     };
 

@@ -504,12 +504,10 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                             appLang,
                             onGlossesChanged: () => {
                               eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
-                              requestAnimationFrame(() => foliateView?.renderer?.render?.());
                             },
                           });
                         } else {
                           eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
-                          requestAnimationFrame(() => foliateView?.renderer?.render?.());
                         }
                       }
                     }
@@ -577,7 +575,6 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                         appLang,
                         onGlossesChanged: () => {
                           eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
-                          requestAnimationFrame(() => foliateView?.renderer?.render?.());
                         },
                       });
                     }
