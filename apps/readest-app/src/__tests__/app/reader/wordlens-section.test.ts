@@ -419,4 +419,24 @@ describe('Chinese built-in pinyin fast path, stable bookKey cache, and async chu
     const rts = [...doc.querySelectorAll('ruby.wl-gloss > rt')].map((rt) => rt.textContent);
     expect(rts).toEqual(['dài fu', 'dà fū']);
   });
+
+  it('dedupes overlapping concurrent refreshSectionGlosses calls so docLoad/openBook/stabilized never cancel each other or wipe rubies', async () => {
+    const doc = document.implementation.createHTMLDocument('concurrent-zh');
+    doc.body.innerHTML = '<p>人见其少时，漫不省究，躯壳执着。</p>';
+    const vs = viewSettings({ wordLensLevel: 3, wordLensHintLang: '' });
+    const c = ctx({ bookKey: 'wangyangming-open2', bookLang: 'zh-CN', appLang: 'zh-CN' });
+
+    // Fire 3 overlapping calls simultaneously (mimicking docLoadHandler + openBook + stabilizedHandler)
+    await Promise.all([
+      refreshSectionGlosses(doc, vs, c),
+      refreshSectionGlosses(doc, vs, c),
+      refreshSectionGlosses(doc, vs, c),
+    ]);
+
+    expect(doc.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
+    // Subsequent redundant stabilized call must keep all existing rubies untouched
+    const beforeCount = doc.querySelectorAll('ruby.wl-gloss').length;
+    await refreshSectionGlosses(doc, vs, c);
+    expect(doc.querySelectorAll('ruby.wl-gloss').length).toBe(beforeCount);
+  });
 });

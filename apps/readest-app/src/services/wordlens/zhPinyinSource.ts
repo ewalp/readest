@@ -487,13 +487,32 @@ const ALL_POLYPHONE_DICT: Record<string, string> = {
 // Register into pinyin-pro's internal AC-automaton so full-sentence pinyin() gets all Classical & Modern phrases!
 customPinyin(ALL_POLYPHONE_DICT);
 
+function indexPhrasesByFirstChar(
+  sortedEntries: Array<[string, string]>,
+): Map<string, Array<[string, string]>> {
+  const map = new Map<string, Array<[string, string]>>();
+  for (const [phrase, py] of sortedEntries) {
+    if (phrase.length < 2) continue;
+    const ch = phrase[0]!;
+    let bucket = map.get(ch);
+    if (!bucket) {
+      bucket = [];
+      map.set(ch, bucket);
+    }
+    bucket.push([phrase, py]);
+  }
+  return map;
+}
+
 const CLASSICAL_PHRASES_SORTED = Object.entries(CLASSICAL_POLYPHONE_DICT).sort(
   (a, b) => b[0].length - a[0].length,
 );
+const CLASSICAL_BY_FIRST_CHAR = indexPhrasesByFirstChar(CLASSICAL_PHRASES_SORTED);
 
 const MODERN_PHRASES_SORTED = Object.entries(MODERN_POLYPHONE_DICT).sort(
   (a, b) => b[0].length - a[0].length,
 );
+const MODERN_BY_FIRST_CHAR = indexPhrasesByFirstChar(MODERN_PHRASES_SORTED);
 
 /**
  * Productive Classical Chinese grammatical / morphological disambiguation rules.
@@ -724,20 +743,20 @@ export class DynamicZhPinyinSource implements GlossSource {
       }
     }
 
-    // 3. Classical Chinese polyphone dictionary (rank 25000 >= C2 so always shown at all levels)
-    for (const [phrase, py] of CLASSICAL_PHRASES_SORTED) {
-      if (phrase.length < 2) continue;
-      if (!isDifficult(25000, rankCutoff)) continue;
-      let searchFrom = 0;
-      while (searchFrom < text.length) {
-        const idx = text.indexOf(phrase, searchFrom);
-        if (idx === -1) break;
-        const end = idx + phrase.length;
-        if (isSpanFree(idx, end)) {
-          markCovered(idx, end);
-          matches.push({ start: idx, end, word: phrase, gloss: py });
+    // 3. Classical Chinese polyphone dictionary (single O(N) scan via first-char index)
+    if (isDifficult(25000, rankCutoff)) {
+      for (let i = 0; i < text.length; i++) {
+        if (covered[i]) continue;
+        const bucket = CLASSICAL_BY_FIRST_CHAR.get(text[i]!);
+        if (!bucket) continue;
+        for (const [phrase, py] of bucket) {
+          const end = i + phrase.length;
+          if (end <= text.length && text.startsWith(phrase, i) && isSpanFree(i, end)) {
+            markCovered(i, end);
+            matches.push({ start: i, end, word: phrase, gloss: py });
+            break;
+          }
         }
-        searchFrom = end;
       }
     }
 
@@ -762,20 +781,19 @@ export class DynamicZhPinyinSource implements GlossSource {
       }
     }
 
-    // 5. Modern polyphone phrases
-    for (const [phrase, py] of MODERN_PHRASES_SORTED) {
-      if (phrase.length < 2) continue;
-      if (!isDifficult(getZhRank(phrase), rankCutoff)) continue;
-      let searchFrom = 0;
-      while (searchFrom < text.length) {
-        const idx = text.indexOf(phrase, searchFrom);
-        if (idx === -1) break;
-        const end = idx + phrase.length;
-        if (isSpanFree(idx, end)) {
-          markCovered(idx, end);
-          matches.push({ start: idx, end, word: phrase, gloss: py });
+    // 5. Modern polyphone phrases (single O(N) scan via first-char index)
+    for (let i = 0; i < text.length; i++) {
+      if (covered[i]) continue;
+      const bucket = MODERN_BY_FIRST_CHAR.get(text[i]!);
+      if (!bucket) continue;
+      for (const [phrase, py] of bucket) {
+        if (!isDifficult(getZhRank(phrase), rankCutoff)) continue;
+        const end = i + phrase.length;
+        if (end <= text.length && text.startsWith(phrase, i) && isSpanFree(i, end)) {
+          markCovered(i, end);
+          matches.push({ start: i, end, word: phrase, gloss: py });
+          break;
         }
-        searchFrom = end;
       }
     }
 

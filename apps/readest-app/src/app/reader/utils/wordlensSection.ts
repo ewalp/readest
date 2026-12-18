@@ -8,7 +8,6 @@ import type { GlossSource, VocabularyMarks } from '@/services/wordlens/types';
 import {
   buildSectionTextModel,
   applyGlosses,
-  applyGlossesAsync,
   clearGlosses,
 } from '@/app/reader/utils/wordlensRuby';
 import { cutZh, isJiebaReady } from '@/utils/jieba';
@@ -79,12 +78,15 @@ const NO_PACK: GlossSource = { lookup: () => null };
 // Per-document generation counter. Dragging the difficulty slider fires the
 // settings effect repeatedly, producing overlapping refresh calls. A later call
 // supersedes earlier ones: each call stamps its generation, and any call whose
-// stamp is stale after the `await` bails before touching the DOM, so the latest
+// stamp is stale after the `await` bails before touching the DOM.
 const refreshGen = new WeakMap<Document, number>();
-const appliedLevelMap = new WeakMap<Document, number>();
+const appliedSigMap = new WeakMap<Document, string>();
+const inFlightSigMap = new WeakMap<Document, string>();
 
 export const invalidateSectionGlossCache = (doc?: Document): void => {
-  if (doc) appliedLevelMap.delete(doc);
+  if (!doc) return;
+  appliedSigMap.delete(doc);
+  inFlightSigMap.delete(doc);
 };
 
 /** Detect whether a document's text is predominantly Chinese (handles EPUBs with missing/wrong dc:language metadata like 'en' or 'und'). */
@@ -95,12 +97,18 @@ const isPredominantlyChinese = (doc: Document): boolean => {
   return !!hanMatches && hanMatches.length >= 10 && hanMatches.length / sample.length >= 0.3;
 };
 
-/** Re-render glosses for one section doc. Clears first, then injects if enabled. */
+/** Re-render glosses for one section doc. */
 export const refreshSectionGlosses = async (
   doc: Document,
   viewSettings: ViewSettings,
   ctx: RefreshContext,
 ): Promise<void> => {
+  const level = viewSettings.wordLensLevel ?? 3;
+  const hintTag = viewSettings.wordLensHintLang || ctx.appLang;
+  const vocabSig = ctx.vocabulary
+    ? `${ctx.vocabulary.learning.size}:${ctx.vocabulary.mastered.size}`
+    : '';
+  let mySig: string | null = null;
   try {
     const rawSource = toWordLensSource(ctx.bookLang);
     const source =
@@ -110,41 +118,51 @@ export const refreshSectionGlosses = async (
           ? 'zh'
           : rawSource;
 
-    // If this document already has glosses applied for the exact same level (zh fast path), DO NOT re-render / clear on scroll!
-    if (
-      viewSettings.wordLensEnabled &&
-      ctx.bookKey &&
-      source === 'zh' &&
-      appliedLevelMap.get(doc) === viewSettings.wordLensLevel &&
-      doc.querySelectorAll('.wl-gloss').length > 0
-    ) {
-      return;
+    const sig = `${!!viewSettings.wordLensEnabled}|${level}|${hintTag}|${source ?? ''}|${vocabSig}`;
+
+    // 1. Dedupe: if this document ALREADY has glosses applied for the exact same settings,
+    //    or an identical refresh is already in flight, bail immediately WITHOUT clearing or cancelling!
+    if (viewSettings.wordLensEnabled && source === 'zh') {
+      if (appliedSigMap.get(doc) === sig && doc.querySelectorAll('.wl-gloss').length > 0) {
+        return;
+      }
+      if (inFlightSigMap.get(doc) === sig) {
+        return;
+      }
     }
 
     const myGen = (refreshGen.get(doc) ?? 0) + 1;
     refreshGen.set(doc, myGen);
+
     // Clearing unwraps the <ruby> under a live selection; redo the whole
     // refresh once it clears. The bump above drops any older pending draw.
     if (hasLiveSelection(doc)) {
       whenSelectionClears(doc, () => void refreshSectionGlosses(doc, viewSettings, ctx));
       return;
     }
-    // With Word Lens on, join the text even without hints to clear: a word
-    // split across adjacent text nodes (a translation's unwrapped tags leave
-    // them) can't be hinted.
-    if (clearGlosses(doc, viewSettings.wordLensEnabled)) ctx.onGlossesChanged?.();
+
     if (!viewSettings.wordLensEnabled) {
-      appliedLevelMap.delete(doc);
+      appliedSigMap.delete(doc);
+      inFlightSigMap.delete(doc);
+      if (clearGlosses(doc, false)) ctx.onGlossesChanged?.();
       return;
     }
-    if (!source || !canTokenizeSource(source)) return;
-    const hintTag = viewSettings.wordLensHintLang || ctx.appLang;
+
+    if (!source || !canTokenizeSource(source)) {
+      if (clearGlosses(doc, true)) ctx.onGlossesChanged?.();
+      return;
+    }
     const hint = hintTag.toLowerCase().split('-')[0] || '';
     // Same-language packs (e.g. en-en monolingual) are allowed; availability is
     // decided by the manifest — loadGlossIndex returns null when no pack exists.
-    if (!hint) return;
+    if (!hint) {
+      if (clearGlosses(doc, true)) ctx.onGlossesChanged?.();
+      return;
+    }
 
-    const level = viewSettings.wordLensLevel ?? 3;
+    mySig = sig;
+    inFlightSigMap.set(doc, sig);
+
     const bookHash = ctx.bookKey?.split('-')[0] || ctx.bookKey;
     const sectionIndex =
       ctx.sectionIndex !== undefined
@@ -154,34 +172,41 @@ export const refreshSectionGlosses = async (
           doc.location?.href ||
           '0';
 
-    // 1. FAST PATH: If already cached in IndexedDB (keyed by stable bookHash!), apply without recomputing!
-    if (bookHash) {
+    // 2. FAST PATH: If already cached in IndexedDB (keyed by stable bookHash!), apply synchronously in one pass!
+    if (bookHash && source === 'zh' && hint === 'zh') {
       try {
         const { wordLensDB } = await import('@/services/wordlens/wordlensDB');
         const cached = await wordLensDB.getSectionGlosses(bookHash, sectionIndex, level);
+        if (refreshGen.get(doc) !== myGen) return;
         if (cached && cached.length) {
-          if (refreshGen.get(doc) === myGen) {
-            clearGlosses(doc);
+          const applyCached = () => {
+            if (refreshGen.get(doc) !== myGen) return false;
+            clearGlosses(doc, true);
             const model = buildSectionTextModel(doc);
-            const finished = await applyGlossesAsync(
-              doc,
-              model,
-              cached,
-              () => refreshGen.get(doc) === myGen,
-            );
-            if (finished) {
-              appliedLevelMap.set(doc, level);
-              ctx.onGlossesChanged?.();
+            const sample = cached[0]!;
+            if (model.text.slice(sample.start, sample.end) !== sample.word) {
+              return false;
             }
+            applyGlosses(doc, model, cached);
+            appliedSigMap.set(doc, sig);
+            ctx.onGlossesChanged?.();
+            return true;
+          };
+          if (!hasLiveSelection(doc)) {
+            if (applyCached()) return;
+          } else {
+            whenSelectionClears(doc, () => {
+              applyCached();
+            });
+            return;
           }
-          return;
         }
       } catch {
-        // Fallback to initial calculation if DB read fails
+        // Fallback to compute path if DB read fails
       }
     }
 
-    // 2. COMPUTE PATH: For zh -> zh (built-in Classical & Modern pinyin engine), NEVER wait on overseas CDN manifest!
+    // 3. COMPUTE PATH: For zh -> zh (built-in Classical & Modern pinyin engine), NEVER wait on overseas CDN manifest!
     let index: GlossSource | null = null;
     if (source === 'zh' && hint === 'zh') {
       const { DynamicZhPinyinSource } = await import('@/services/wordlens/zhPinyinSource');
@@ -199,7 +224,10 @@ export const refreshSectionGlosses = async (
     }
     if (refreshGen.get(doc) !== myGen) return;
     // Without a pack, only Learning words with a saved hint can be drawn.
-    if (!index && !ctx.vocabulary?.learning.size) return;
+    if (!index && !ctx.vocabulary?.learning.size) {
+      if (clearGlosses(doc, true)) ctx.onGlossesChanged?.();
+      return;
+    }
     if (source === 'zh' && !isJiebaReady()) {
       try {
         const { initJieba } = await import('@/utils/jieba');
@@ -214,8 +242,11 @@ export const refreshSectionGlosses = async (
       await initSimpleCC();
       if (refreshGen.get(doc) !== myGen) return;
     }
-    const apply = async () => {
+
+    const apply = () => {
       if (refreshGen.get(doc) !== myGen) return;
+      // Atomic unwrap + join + re-inject in ONE synchronous tick (zero blank flash!)
+      const removed = clearGlosses(doc, true);
       const model = buildSectionTextModel(doc);
       const occ = planGlosses(model.text, index ?? NO_PACK, {
         sourceLang: source,
@@ -227,21 +258,9 @@ export const refreshSectionGlosses = async (
       });
       if (zhVariant) for (const o of occ) o.gloss = runSimpleCC(o.gloss, zhVariant);
       if (occ.length) {
-        if (occ.length <= 350) {
-          applyGlosses(doc, model, occ);
-          appliedLevelMap.set(doc, level);
-          ctx.onGlossesChanged?.();
-        } else {
-          const finished = await applyGlossesAsync(
-            doc,
-            model,
-            occ,
-            () => refreshGen.get(doc) === myGen,
-          );
-          if (!finished) return;
-          appliedLevelMap.set(doc, level);
-          ctx.onGlossesChanged?.();
-        }
+        applyGlosses(doc, model, occ);
+        appliedSigMap.set(doc, sig);
+        ctx.onGlossesChanged?.();
         if (bookHash && source === 'zh') {
           import('@/services/wordlens/wordlensDB')
             .then(({ wordLensDB }) => {
@@ -249,21 +268,20 @@ export const refreshSectionGlosses = async (
             })
             .catch(() => {});
         }
+      } else if (removed) {
+        appliedSigMap.delete(doc);
+        ctx.onGlossesChanged?.();
       }
     };
+
     // The reader may have selected text while the pack loaded.
-    if (!hasLiveSelection(doc)) {
-      pendingUntilClear.delete(doc);
-      await apply();
-    } else {
-      whenSelectionClears(doc, () => {
-        void apply().catch((err) => {
-          console.warn('[wordlens] refresh failed', err);
-        });
-      });
-    }
+    whenSelectionClears(doc, apply);
   } catch (err) {
     console.warn('[wordlens] refresh failed', err);
+  } finally {
+    if (mySig && inFlightSigMap.get(doc) === mySig) {
+      inFlightSigMap.delete(doc);
+    }
   }
 };
 

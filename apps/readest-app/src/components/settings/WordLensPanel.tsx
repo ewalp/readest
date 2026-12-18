@@ -494,14 +494,22 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                         const { unmatched } = patchGlossesInPlace(doc, sectionPatches);
                         // Only re-plan locally (0ms, no network) if AI spotted words not yet wrapped
                         if (unmatched > 0 && appService) {
+                          const liveVs = getViewSettings(bookKey) || viewSettings;
                           invalidateSectionGlossCache(doc);
-                          await refreshSectionGlosses(doc, viewSettings, {
+                          await refreshSectionGlosses(doc, liveVs, {
                             appService,
                             bookKey,
                             sectionIndex: index,
                             bookLang: bookData?.book?.primaryLanguage,
                             appLang,
+                            onGlossesChanged: () => {
+                              eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
+                              requestAnimationFrame(() => foliateView?.renderer?.render?.());
+                            },
                           });
+                        } else {
+                          eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
+                          requestAnimationFrame(() => foliateView?.renderer?.render?.());
                         }
                       }
                     }
@@ -555,19 +563,22 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                   const { refreshSectionGlosses, invalidateSectionGlossCache } = await import(
                     '@/app/reader/utils/wordlensSection'
                   );
-                  const { clearGlosses } = await import('@/app/reader/utils/wordlensRuby');
                   const foliateView = useReaderStore.getState().getView(bookKey);
                   const contents = foliateView?.renderer?.getContents?.() || [];
+                  const liveVs = getViewSettings(bookKey) || viewSettings;
                   for (const { doc, index } of contents) {
                     if (doc && appService) {
-                      clearGlosses(doc, true);
                       invalidateSectionGlossCache(doc);
-                      await refreshSectionGlosses(doc, viewSettings, {
+                      await refreshSectionGlosses(doc, liveVs, {
                         appService,
                         bookKey,
                         sectionIndex: index,
                         bookLang: bookData?.book?.primaryLanguage,
                         appLang,
+                        onGlossesChanged: () => {
+                          eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
+                          requestAnimationFrame(() => foliateView?.renderer?.render?.());
+                        },
                       });
                     }
                   }

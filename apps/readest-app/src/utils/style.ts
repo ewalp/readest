@@ -1234,6 +1234,9 @@ const getRubyStyles = (viewSettings: ViewSettings) => {
     cursor: help;
     white-space: nowrap;
     ruby-align: center;
+    ruby-position: over;
+    break-inside: avoid;
+    -webkit-column-break-inside: avoid;
   }
   /* Chromium centers a word under a wider hint by moving the last glyph of the
      word's first letter right. When that letter is a base and a combining mark
@@ -1252,8 +1255,6 @@ const getRubyStyles = (viewSettings: ViewSettings) => {
     ${color ? `color: ${color};\n    opacity: 1;` : 'opacity: 0.75;'}
     font-weight: normal;
     text-align: center;
-    transform: translateY(-0.18em);
-    margin-bottom: 0.1em;
     letter-spacing: 0;
   }
 `;

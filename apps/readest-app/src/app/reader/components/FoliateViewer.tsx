@@ -823,6 +823,27 @@ const FoliateViewer: React.FC<{
   // lives in the Word Lens settings panel). `wordLensToastShownRef` de-dupes the
   // toast across the multiple section docs a refresh pass touches.
   const wordLensToastShownRef = useRef(false);
+  const wordLensRelayoutRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (wordLensRelayoutRafRef.current != null) {
+        cancelAnimationFrame(wordLensRelayoutRafRef.current);
+        wordLensRelayoutRafRef.current = null;
+      }
+    };
+  }, []);
+  const scheduleWordLensRelayout = () => {
+    if (wordLensRelayoutRafRef.current != null) return;
+    wordLensRelayoutRafRef.current = requestAnimationFrame(() => {
+      wordLensRelayoutRafRef.current = null;
+      if (unmountedRef.current) return;
+      try {
+        viewRef.current?.renderer?.render?.();
+      } catch {
+        // Ignore if renderer is mid-teardown
+      }
+    });
+  };
   // Re-render hints when this language's Learning / Mastered marks change, not
   // on every lookup the vocabulary records.
   const vocabularyMarksSignature = useVocabularyStore((s) => {
@@ -853,7 +874,10 @@ const FoliateViewer: React.FC<{
       appLang: getLocale(),
       allowDownload,
       vocabulary: useVocabularyStore.getState().getLearningAndMastered(vocabularyLang(bookLang)),
-      onGlossesChanged: () => eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey }),
+      onGlossesChanged: () => {
+        eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
+        scheduleWordLensRelayout();
+      },
       onProgress: () => {
         if (wordLensToastShownRef.current) return;
         wordLensToastShownRef.current = true;
