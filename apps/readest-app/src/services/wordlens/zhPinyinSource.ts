@@ -711,6 +711,7 @@ export class DynamicZhPinyinSource implements GlossSource {
       (a, b) => b.context.length - a.context.length || b.word.length - a.word.length,
     );
     for (const item of contextualList) {
+      if (!item.context || !item.word) continue;
       let searchFrom = 0;
       while (searchFrom < text.length) {
         const ctxIdx = text.indexOf(item.context, searchFrom);
@@ -729,7 +730,7 @@ export class DynamicZhPinyinSource implements GlossSource {
             });
           }
         }
-        searchFrom = ctxIdx + item.context.length;
+        searchFrom = ctxIdx + Math.max(1, item.context.length);
       }
     }
 
@@ -743,6 +744,7 @@ export class DynamicZhPinyinSource implements GlossSource {
     }
     const sortedAiPhrases = [...aiPhrases.entries()].sort((a, b) => b[0].length - a[0].length);
     for (const [word, entry] of sortedAiPhrases) {
+      if (!word) continue;
       const gloss = formatZhGloss(
         entry.pinyin ?? pinyin(word, { toneType: 'symbol', type: 'string' }),
         entry.gloss,
@@ -757,7 +759,7 @@ export class DynamicZhPinyinSource implements GlossSource {
           markCovered(idx, end);
           matches.push({ start: idx, end, word, gloss });
         }
-        searchFrom = end;
+        searchFrom = Math.max(end, searchFrom + 1);
       }
     }
 

@@ -74,6 +74,13 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
   const [progress, setProgress] = useState<number | null>(null);
   const [aiProofreading, setAiProofreading] = useState(false);
   const [aiProgress, setAiProgress] = useState<string>('');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Fetch the manifest once on mount to filter the hint-language selector and
   // resolve the data-pack row. If it fails, the selector falls back to the full
@@ -450,12 +457,24 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
 
                     const source = new DynamicZhPinyinSource(undefined, bookKey);
                     const foliateView = useReaderStore.getState().getView(bookKey);
-                    const contents = foliateView?.renderer?.getContents?.() || [];
-                    const level = viewSettings.wordLensLevel ?? 3;
+                    const allContents = foliateView?.renderer?.getContents?.() || [];
+                    const currentSection =
+                      useReaderStore.getState().getProgress(bookKey)?.section?.current;
+                    const matchedContents =
+                      currentSection !== undefined
+                        ? allContents.filter((c) => c.index === currentSection)
+                        : [];
+                    const targetContents =
+                      matchedContents.length > 0
+                        ? matchedContents
+                        : allContents.length > 0
+                          ? [allContents[0]!]
+                          : [];
+                    const level = (getViewSettings(bookKey) || viewSettings).wordLensLevel ?? 3;
                     let totalCorrected = 0;
 
-                    for (const { doc, index } of contents) {
-                      if (!doc) continue;
+                    for (const { doc, index } of targetContents) {
+                      if (!doc || !doc.isConnected) continue;
                       // Non-destructive: read plain text directly WITHOUT clearing existing <ruby> tags!
                       const plainText = extractCleanSectionText(doc);
                       if (!plainText.trim()) continue;
@@ -468,14 +487,17 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                         () => getAIProvider(aiSettings),
                         {
                           bookKey,
-                          onChunkProgress: (cur, total) => setAiProgress(`${cur}/${total}`),
+                          onChunkProgress: (cur, total) => {
+                            if (mountedRef.current) setAiProgress(`${cur}/${total}`);
+                          },
                           onCorrections: (items) => {
                             sectionPatches = items;
                           },
                         },
                       );
 
-                      if (corrected > 0) {
+                      // Re-check document connectivity after async AI call (user may have turned page or closed book)
+                      if (corrected > 0 && doc.isConnected) {
                         totalCorrected += corrected;
                         const sectionKey =
                           index !== undefined
@@ -490,11 +512,11 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                         // Invalidate ONLY this section's DB cache so re-opening keeps AI corrections
                         await wordLensDB.deleteSectionGlosses(bookKey, sectionKey, level);
 
-                        // Hot-swap matching <rt> tags in place with zero flicker
+                        // Hot-swap matching <rt> tags in place (O(R+C), zero DOM cloning!)
                         const { unmatched } = patchGlossesInPlace(doc, sectionPatches);
+                        const liveVs = getViewSettings(bookKey) || viewSettings;
                         // Only re-plan locally (0ms, no network) if AI spotted words not yet wrapped
                         if (unmatched > 0 && appService) {
-                          const liveVs = getViewSettings(bookKey) || viewSettings;
                           invalidateSectionGlossCache(doc);
                           await refreshSectionGlosses(doc, liveVs, {
                             appService,
@@ -508,6 +530,22 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                           });
                         } else {
                           eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey });
+                        }
+                        // Safely expand paginated columns if needed without jumping scroll
+                        if (!liveVs.scrolled) {
+                          const { getStyles } = await import('@/utils/style');
+                          const { useCustomFontStore } = await import('@/store/customFontStore');
+                          requestAnimationFrame(() => {
+                            try {
+                              foliateView?.renderer?.setStyles?.(
+                                getStyles(
+                                  liveVs,
+                                  undefined,
+                                  useCustomFontStore.getState().getLoadedFonts(),
+                                ),
+                              );
+                            } catch {}
+                          });
                         }
                       }
                     }
@@ -526,8 +564,10 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
                       message: _('AI 校对失败（原有注音已保留），请检查网络或模型配置'),
                     });
                   } finally {
-                    setAiProofreading(false);
-                    setAiProgress('');
+                    if (mountedRef.current) {
+                      setAiProofreading(false);
+                      setAiProgress('');
+                    }
                   }
                 }}
                 className='btn btn-ghost btn-sm eink-bordered shrink-0'

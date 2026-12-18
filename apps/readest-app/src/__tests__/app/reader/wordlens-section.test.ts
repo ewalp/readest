@@ -529,4 +529,58 @@ describe('Chinese built-in pinyin fast path, stable bookKey cache, and async chu
     );
     expect(ch1DocB.querySelectorAll('ruby.wl-gloss').length).toBeGreaterThan(0);
   });
+
+  it('preserves foliate-js #contentRange coverage to the very end of doc.body even when text nodes are direct children of body', async () => {
+    const doc = document.implementation.createHTMLDocument('body-direct-text');
+    doc.body.innerHTML = '第一段开篇。<br>第二段论述。<br>第三段结尾：人见其少时，漫不省究，终章完结。';
+    // Simulate foliate-js paginator.js line 1101: `#contentRange.selectNodeContents(doc.body)`
+    const contentRange = doc.createRange();
+    contentRange.selectNodeContents(doc.body);
+    const initialChildCount = doc.body.childNodes.length;
+
+    await refreshSectionGlosses(
+      doc,
+      viewSettings({ wordLensLevel: 3, wordLensHintLang: '' }),
+      ctx({ bookKey: 'wym-direct-open1', sectionIndex: 3, bookLang: 'zh-CN', appLang: 'zh-CN' }),
+    );
+
+    // 1-for-1 span.wl-wrap replacement keeps doc.body.childNodes.length identical so #contentRange never truncates!
+    expect(doc.body.childNodes.length).toBe(initialChildCount);
+    expect(contentRange.endOffset).toBe(initialChildCount);
+    expect(contentRange.toString()).toContain('终章完结。');
+
+    // Unwrapping must also keep #contentRange covering 100% of doc.body
+    clearGlosses(doc, true);
+    expect(contentRange.toString()).toContain('终章完结。');
+  });
+
+  it('patches 250 AI corrections across 6,000 rubies in < 150ms without DOM cloning or crashing', () => {
+    const doc = document.implementation.createHTMLDocument('ai-patch-stress');
+    const unit =
+      '<p>请<ruby class="wl-gloss">大夫<rt>dà fū</rt></ruby>来看病，家住<ruby class="wl-gloss">六安<rt>liù ān</rt></ruby>，' +
+      Array.from({ length: 18 }, (_, i) => `<ruby class="wl-gloss">词${i}<rt>cí</rt></ruby>`).join(
+        '',
+      ) +
+      '</p>';
+    doc.body.innerHTML = unit.repeat(300); // 6,000 <ruby> elements across 300 <p> tags
+
+    const corrections = [
+      { word: '大夫', context: '请大夫来看病', gloss: 'dài fu' },
+      { word: '六安', context: '家住六安', gloss: 'lù ān' },
+      ...Array.from({ length: 248 }, (_, i) => ({
+        word: `未出现词${i}`,
+        context: `上下文${i}`,
+        gloss: 'wèi chū xiàn',
+      })),
+    ];
+
+    const t0 = performance.now();
+    const { patched, unmatched } = patchGlossesInPlace(doc, corrections);
+    const elapsed = performance.now() - t0;
+
+    expect(patched).toBe(2);
+    expect(unmatched).toBe(248);
+    expect(elapsed).toBeLessThan(150);
+    expect(doc.querySelector('ruby.wl-gloss > rt')?.textContent).toBe('dài fu');
+  });
 });
